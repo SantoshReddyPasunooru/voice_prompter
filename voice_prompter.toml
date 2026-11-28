@@ -1,0 +1,14 @@
+# Non-secret settings. Every integration starts disabled; a phase enables one
+# only once the user explicitly connects that account. A missing file means
+# "all off" — unknown keys here are rejected with a clear error.
+
+[integrations]
+github = false
+gitlab = false
+notion = false
+google_apps = false
+linear = false
+atlassian = false
+asana = false
+google_search = false
+google_developer_knowledge = false
