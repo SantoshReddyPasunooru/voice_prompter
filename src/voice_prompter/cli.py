@@ -57,11 +57,22 @@ def _deliver(final_prompt: str, args: argparse.Namespace) -> None:
             print(f"(could not paste: {exc})", file=sys.stderr)
 
 
+def _message_with_root(text: str, root: str) -> str:
+    """context_gatherer's tools are scoped to an allow-listed root, but the
+    model is never otherwise told what that root's path is — without this,
+    it has to guess a path when calling get_project_tree_tool/etc., which
+    only coincidentally works when the root happens to be the current
+    directory. Telling it explicitly avoids that guesswork entirely."""
+    return f"My project is at {root}. {text}"
+
+
 async def _text_mode(text: str, args: argparse.Namespace) -> None:
+    from voice_prompter.config import load_settings
     from voice_prompter.runner import run_text
 
+    root = args.root or load_settings().context_roots[0]
     session_id = args.session or str(uuid.uuid4())
-    final_prompt = await run_text(text, session_id=session_id)
+    final_prompt = await run_text(_message_with_root(text, root), session_id=session_id)
     _deliver(final_prompt, args)
     print(f"(session: {session_id} — reuse with --session {session_id} for a follow-up)")
 
@@ -86,8 +97,9 @@ async def _voice_mode(args: argparse.Namespace) -> None:
     if args.device:
         save_last_device(device.index)
 
-    allow_list = AllowList.from_paths(list(settings.context_roots))
-    vocab_root = args.vocab_root or settings.context_roots[0]
+    context_roots = [args.root] if args.root else list(settings.context_roots)
+    allow_list = AllowList.from_paths(context_roots)
+    vocab_root = args.vocab_root or context_roots[0]
 
     print("Warming up (opening the Live session, scanning project vocabulary)...")
     try:
@@ -134,7 +146,8 @@ async def _voice_mode(args: argparse.Namespace) -> None:
 
             print(f"\nTranscript: {event.text}")
             try:
-                final_prompt = await run_text(event.text, session_id=session_id)
+                message = _message_with_root(event.text, context_roots[0])
+                final_prompt = await run_text(message, session_id=session_id)
             except (ConfigError, MicrophoneError) as exc:
                 print(f"Error: {exc}", file=sys.stderr)
                 continue
@@ -176,9 +189,14 @@ def main() -> None:
         "--hotkey-name", default="cmd_r", help="Push-to-talk hotkey for voice mode (default: cmd_r)"
     )
     parser.add_argument(
+        "--root",
+        default=None,
+        help="Project directory for context_gatherer to read from (default: current directory)",
+    )
+    parser.add_argument(
         "--vocab-root",
         default=None,
-        help="Project root to extract custom_vocabulary from (voice mode)",
+        help="Project root to extract custom_vocabulary from (voice mode; default: --root)",
     )
     parser.add_argument(
         "--save-audio", default=None, help="Also save captured audio to this WAV path (voice mode)"
@@ -201,6 +219,15 @@ def main() -> None:
 
     if args.mode:
         agent.reprompter.instruction = build_instruction(args.mode)
+
+    if args.root:
+        # context_gatherer's tools close over the AllowList they were built
+        # with (see tools/fs_tools.py) — it can't be changed after the fact
+        # by mutating an attribute, only by rebuilding the tool closures.
+        from voice_prompter.tools.fs_tools import build_context_tools
+        from voice_prompter.tools.safety import AllowList
+
+        agent.context_gatherer.tools = build_context_tools(AllowList.from_paths([args.root]))
 
     text = _read_text(args.text)
 
