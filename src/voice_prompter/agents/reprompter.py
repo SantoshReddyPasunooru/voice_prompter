@@ -8,6 +8,8 @@ in yet, so for now the reprompter works from the user's message alone.
 from __future__ import annotations
 
 from google.adk.agents import LlmAgent
+from google.adk.agents.llm_agent import ToolUnion
+from google.adk.tools import load_memory
 
 from voice_prompter.config import resolve_model
 
@@ -54,6 +56,15 @@ important that was ambiguous — treat those answers as settled facts, not \
 assumptions, and incorporate them directly. If it's empty or says "No \
 clarification needed.", nothing was asked; make reasonable assumptions \
 and label them as such, as usual.
+
+## Memory of past sessions
+
+If you have a load_memory tool, call it when the request references an \
+earlier session you don't already have in view ("like last time", "same \
+as before", "the prompt I made yesterday for X") — search with a query \
+built from what the user actually said, and use what comes back as real \
+prior context, not a guess. Don't call it for a request that's complete \
+on its own.
 
 ## Output format
 
@@ -115,8 +126,17 @@ def build_instruction(mode: str = DEFAULT_MODE) -> str:
     return f"{_BASE_INSTRUCTION}\n## Mode\n\n{_MODE_ADDENDA[mode]}\n"
 
 
-def build_reprompter(model_name: str, mode: str = DEFAULT_MODE) -> LlmAgent:
-    """Builds the reprompter LlmAgent for the given model and output mode."""
+def build_reprompter(
+    model_name: str, mode: str = DEFAULT_MODE, *, memory_enabled: bool = False
+) -> LlmAgent:
+    """Builds the reprompter LlmAgent for the given model and output mode.
+
+    `memory_enabled` adds ADK's load_memory tool (an explicit, model-called
+    search over past sessions) — unlike the clarifier's preload_memory,
+    this one is a deliberate choice: the reprompter only reaches for past
+    context on an actual "like last time" style reference.
+    """
+    tools: list[ToolUnion] = [load_memory] if memory_enabled else []
     return LlmAgent(
         name="reprompter",
         model=resolve_model(model_name),
@@ -125,5 +145,6 @@ def build_reprompter(model_name: str, mode: str = DEFAULT_MODE) -> LlmAgent:
             "structured prompt for another LLM."
         ),
         instruction=build_instruction(mode),
+        tools=tools,
         output_key="final_prompt",
     )

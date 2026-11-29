@@ -156,3 +156,30 @@ async def test_live_clarifier_asks_when_two_auth_services_exist_and_resume_works
 
     assert final_text is not None
     assert "auth_service" in final_text
+
+
+@pytest.mark.skipif(os.environ.get("RUN_LIVE_TESTS") != "1", reason="set RUN_LIVE_TESTS=1 to run")
+async def test_live_memory_recalls_prior_session_content_not_derivable_from_files():
+    """Phase 7's cross-session-memory 'Done when' scenario: content from an
+    earlier session, with no relation to any project file, should be
+    recallable in a brand new session via "like last time" — only possible
+    through add_session_to_memory/load_memory/preload_memory, not from
+    anything context_gatherer could read off disk. Deliberately silly,
+    project-file-independent content (a pirate parrot) rules out the
+    reprompter "recalling" it by coincidentally reading a matching file."""
+    from voice_prompter.runner import run_text
+
+    first = await run_text(
+        "write a short, funny prompt-writing request about training a pirate "
+        "parrot to code in Python",
+        session_id="test-memory-live-a",
+    )
+    assert first.pending is None
+
+    second = await run_text(
+        "what did I ask you to write about last time? just tell me briefly, "
+        "do not write a new prompt",
+        session_id="test-memory-live-b",
+    )
+    assert second.pending is None
+    assert "parrot" in second.final_text.lower()

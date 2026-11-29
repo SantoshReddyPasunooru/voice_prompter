@@ -64,3 +64,48 @@ def test_find_sub_agent_returns_none_when_clarifier_off(allow_list):
 def test_find_sub_agent_returns_agent_when_present(allow_list):
     pipeline = build_pipeline("gemini-3.1-flash-lite", allow_list)
     assert find_sub_agent(pipeline, "clarifier") is not None
+
+
+def test_browser_disabled_by_default_context_gatherer_has_four_tools(allow_list):
+    pipeline = build_pipeline("gemini-3.1-flash-lite", allow_list)
+    context_gatherer = get_sub_agent(pipeline, "context_gatherer")
+    assert len(context_gatherer.tools) == 4
+
+
+def test_browser_enabled_adds_three_tools_to_context_gatherer(allow_list):
+    pipeline = build_pipeline("gemini-3.1-flash-lite", allow_list, browser_enabled=True)
+    context_gatherer = get_sub_agent(pipeline, "context_gatherer")
+    assert len(context_gatherer.tools) == 4 + 3
+
+
+def test_notes_enabled_adds_one_tool_to_context_gatherer(allow_list):
+    pipeline = build_pipeline("gemini-3.1-flash-lite", allow_list, notes_enabled=True)
+    context_gatherer = get_sub_agent(pipeline, "context_gatherer")
+    assert len(context_gatherer.tools) == 4 + 1
+
+
+def test_browser_and_notes_enabled_together(allow_list):
+    pipeline = build_pipeline(
+        "gemini-3.1-flash-lite", allow_list, browser_enabled=True, notes_enabled=True
+    )
+    context_gatherer = get_sub_agent(pipeline, "context_gatherer")
+    assert len(context_gatherer.tools) == 4 + 3 + 1
+
+
+def test_memory_disabled_by_default_reprompter_has_no_tools(allow_list):
+    pipeline = build_pipeline("gemini-3.1-flash-lite", allow_list)
+    reprompter = get_sub_agent(pipeline, "reprompter")
+    assert len(reprompter.tools) == 0
+
+
+def test_memory_enabled_adds_load_memory_to_reprompter(allow_list):
+    pipeline = build_pipeline("gemini-3.1-flash-lite", allow_list, memory_enabled=True)
+    reprompter = get_sub_agent(pipeline, "reprompter")
+    assert len(reprompter.tools) == 1
+
+
+def test_memory_enabled_adds_preload_memory_to_clarifier(allow_list):
+    pipeline = build_pipeline("gemini-3.1-flash-lite", allow_list, memory_enabled=True)
+    clarifier = get_sub_agent(pipeline, "clarifier")
+    # request_input is always present; memory_enabled adds preload_memory.
+    assert len(clarifier.tools) == 2

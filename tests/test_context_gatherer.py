@@ -1,7 +1,9 @@
 import pytest
 
-from voice_prompter.agents.context_gatherer import _INSTRUCTION, build_context_gatherer
+from voice_prompter.agents.context_gatherer import build_context_gatherer, build_instruction
 from voice_prompter.tools.safety import AllowList
+
+_INSTRUCTION = build_instruction(browser_enabled=False, notes_enabled=False)
 
 
 @pytest.fixture

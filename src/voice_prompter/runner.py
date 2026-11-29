@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+from google.adk.memory import SqliteMemoryService
 from google.adk.runners import Runner
 from google.adk.sessions.sqlite_session_service import SqliteSessionService
 
@@ -25,6 +26,7 @@ from voice_prompter.agent import app
 from voice_prompter.config import check_credentials, load_settings
 
 DEFAULT_SESSION_DB_PATH = load_settings().project_root / ".adk" / "session.db"
+DEFAULT_MEMORY_DB_PATH = load_settings().project_root / ".adk" / "memory.db"
 
 _runner: Runner | None = None
 _checked_credentials = False
@@ -53,7 +55,16 @@ def _get_runner() -> Runner:
     if _runner is None:
         db_path = Path(DEFAULT_SESSION_DB_PATH)
         db_path.parent.mkdir(parents=True, exist_ok=True)
-        _runner = Runner(app=app, session_service=SqliteSessionService(db_path=str(db_path)))
+        memory_service = None
+        if load_settings().memory_enabled:
+            memory_db_path = Path(DEFAULT_MEMORY_DB_PATH)
+            memory_db_path.parent.mkdir(parents=True, exist_ok=True)
+            memory_service = SqliteMemoryService(db_path=str(memory_db_path))
+        _runner = Runner(
+            app=app,
+            session_service=SqliteSessionService(db_path=str(db_path)),
+            memory_service=memory_service,
+        )
     return _runner
 
 
@@ -90,6 +101,16 @@ async def _drive(
         return RunResult(pending=pending)
     if final_text is None:
         raise RuntimeError("Run ended with no final response text and no pending question.")
+
+    # Only a finished turn (not a paused clarification) goes to memory —
+    # otherwise "like last time" could recall a half-answered request.
+    if runner.memory_service is not None:
+        session = await runner.session_service.get_session(
+            app_name=app.name, user_id=user_id, session_id=session_id
+        )
+        if session is not None:
+            await runner.memory_service.add_session_to_memory(session)
+
     return RunResult(final_text=final_text)
 
 

@@ -160,3 +160,78 @@ def test_clarification_mode_unknown_toml_key_raises(toml_project):
         raise AssertionError("expected ConfigError")
     except config.ConfigError as exc:
         assert "bogus_key" in str(exc)
+
+
+def test_browser_enabled_by_default(toml_project):
+    settings = config.load_settings(project_root=toml_project())
+    assert settings.browser_enabled is True
+    assert settings.browser_deny_list == config.DEFAULT_BROWSER_DENY_LIST
+
+
+def test_browser_can_be_disabled_via_toml(toml_project):
+    root = toml_project("[browser]\nenabled = false\n")
+    settings = config.load_settings(project_root=root)
+    assert settings.browser_enabled is False
+
+
+def test_browser_deny_list_extends_the_default(toml_project, tmp_path):
+    scope = tmp_path / "proj"
+    scope.mkdir()
+    (scope / "voice_prompter.toml").write_text('[browser]\ndeny_list = ["internal.example.com"]\n')
+    settings = config.load_settings(project_root=toml_project(), scope_root=scope)
+    assert "internal.example.com" in settings.browser_deny_list
+    assert "mail.google.com" in settings.browser_deny_list  # default still present
+
+
+def test_browser_unknown_toml_key_raises(toml_project):
+    root = toml_project("[browser]\nbogus_key = true\n")
+    try:
+        config.load_settings(project_root=root)
+        raise AssertionError("expected ConfigError")
+    except config.ConfigError as exc:
+        assert "bogus_key" in str(exc)
+
+
+def test_notes_disabled_by_default(toml_project):
+    settings = config.load_settings(project_root=toml_project())
+    assert settings.notes_enabled is False
+
+
+def test_notes_can_be_enabled_via_toml(toml_project):
+    root = toml_project("[notes]\nenabled = true\n")
+    settings = config.load_settings(project_root=root)
+    assert settings.notes_enabled is True
+
+
+def test_notes_unknown_toml_key_raises(toml_project):
+    root = toml_project("[notes]\nbogus_key = true\n")
+    try:
+        config.load_settings(project_root=root)
+        raise AssertionError("expected ConfigError")
+    except config.ConfigError as exc:
+        assert "bogus_key" in str(exc)
+
+
+def test_memory_enabled_by_default(toml_project):
+    settings = config.load_settings(project_root=toml_project())
+    assert settings.memory_enabled is True
+
+
+def test_memory_can_be_disabled_via_toml(toml_project):
+    root = toml_project("[memory]\nenabled = false\n")
+    settings = config.load_settings(project_root=root)
+    assert settings.memory_enabled is False
+
+
+def test_scope_toml_overrides_project_toml_for_new_sections(tmp_path):
+    project_root = tmp_path / "voice_prompter"
+    project_root.mkdir()
+    (project_root / "pyproject.toml").write_text('[project]\nname = "tmp"\n')
+    (project_root / "voice_prompter.toml").write_text("[notes]\nenabled = false\n")
+
+    scope = tmp_path / "target_project"
+    scope.mkdir()
+    (scope / "voice_prompter.toml").write_text("[notes]\nenabled = true\n")
+
+    settings = config.load_settings(project_root=project_root, scope_root=scope)
+    assert settings.notes_enabled is True

@@ -16,12 +16,30 @@ from voice_prompter.runner import PendingClarification, RunResult, _drive
 
 
 class _FakeRunner:
-    def __init__(self, events: list[Event]) -> None:
+    def __init__(self, events: list[Event], *, memory_service=None, session_service=None) -> None:
         self._events = events
+        self.memory_service = memory_service
+        self.session_service = session_service
 
     async def run_async(self, **_kwargs):
         for event in self._events:
             yield event
+
+
+class _FakeSessionService:
+    def __init__(self, session) -> None:
+        self._session = session
+
+    async def get_session(self, **_kwargs):
+        return self._session
+
+
+class _FakeMemoryService:
+    def __init__(self) -> None:
+        self.added_sessions = []
+
+    async def add_session_to_memory(self, session) -> None:
+        self.added_sessions.append(session)
 
 
 def _text_event(text: str) -> Event:
@@ -92,6 +110,32 @@ async def test_drive_raises_when_nothing_final_and_nothing_pending():
         raise AssertionError("expected RuntimeError")
     except RuntimeError as exc:
         assert "no final response" in str(exc).lower()
+
+
+async def test_drive_adds_finished_session_to_memory_when_memory_service_set():
+    memory_service = _FakeMemoryService()
+    session_service = _FakeSessionService(session="the-session-object")
+    runner = _FakeRunner(
+        [_text_event("the final answer")],
+        memory_service=memory_service,
+        session_service=session_service,
+    )
+    result = await _drive(runner, "u", "s", _dummy_content())
+    assert result == RunResult(final_text="the final answer")
+    assert memory_service.added_sessions == ["the-session-object"]
+
+
+async def test_drive_does_not_add_to_memory_when_paused_for_clarification():
+    memory_service = _FakeMemoryService()
+    session_service = _FakeSessionService(session="the-session-object")
+    runner = _FakeRunner(
+        [_pending_input_event("pick a or b")],
+        memory_service=memory_service,
+        session_service=session_service,
+    )
+    result = await _drive(runner, "u", "s", _dummy_content())
+    assert result.pending is not None
+    assert memory_service.added_sessions == []
 
 
 def test_run_result_dataclasses_are_frozen():

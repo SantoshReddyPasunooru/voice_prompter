@@ -21,6 +21,10 @@ root_agent = build_pipeline(
     _allow_list,
     mode=DEFAULT_MODE,
     clarification_mode=_settings.clarification_mode,
+    browser_enabled=_settings.browser_enabled,
+    browser_deny_list=_settings.browser_deny_list,
+    notes_enabled=_settings.notes_enabled,
+    memory_enabled=_settings.memory_enabled,
 )
 context_gatherer = get_sub_agent(root_agent, "context_gatherer")
 reprompter = get_sub_agent(root_agent, "reprompter")

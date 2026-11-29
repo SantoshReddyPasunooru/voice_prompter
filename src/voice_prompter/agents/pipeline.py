@@ -30,7 +30,9 @@ from google.adk.agents import LlmAgent, SequentialAgent
 from voice_prompter.agents.clarifier import build_clarifier
 from voice_prompter.agents.context_gatherer import build_context_gatherer
 from voice_prompter.agents.reprompter import DEFAULT_MODE, build_reprompter
-from voice_prompter.config import DEFAULT_CLARIFICATION_MODE
+from voice_prompter.config import DEFAULT_BROWSER_DENY_LIST, DEFAULT_CLARIFICATION_MODE
+from voice_prompter.tools.browser_tabs import build_browser_tools
+from voice_prompter.tools.notes import build_notes_tools
 from voice_prompter.tools.safety import AllowList
 
 PIPELINE_NAME = "voice_prompter_pipeline"
@@ -42,14 +44,29 @@ def build_pipeline(
     *,
     mode: str = DEFAULT_MODE,
     clarification_mode: str = DEFAULT_CLARIFICATION_MODE,
+    browser_enabled: bool = False,
+    browser_deny_list: tuple[str, ...] = DEFAULT_BROWSER_DENY_LIST,
+    notes_enabled: bool = False,
+    memory_enabled: bool = False,
 ) -> SequentialAgent:
-    """Builds the context_gatherer -> [clarifier] -> reprompter pipeline."""
-    context_gatherer = build_context_gatherer(model_name, allow_list)
-    reprompter = build_reprompter(model_name, mode=mode)
+    """Builds the context_gatherer -> [clarifier] -> reprompter pipeline.
+
+    browser_enabled/notes_enabled gate the Phase 7 context-source tools
+    (tools/browser_tabs.py, tools/notes.py) on context_gatherer; both
+    default to False here so a bare build_pipeline() call stays exactly
+    the Phase 6 pipeline — real defaults live in Settings, not here.
+    """
+    context_gatherer = build_context_gatherer(
+        model_name,
+        allow_list,
+        browser_tools=build_browser_tools(browser_deny_list) if browser_enabled else None,
+        notes_tools=build_notes_tools() if notes_enabled else None,
+    )
+    reprompter = build_reprompter(model_name, mode=mode, memory_enabled=memory_enabled)
 
     sub_agents: list[LlmAgent] = [context_gatherer]
     if clarification_mode != "off":
-        sub_agents.append(build_clarifier(clarification_mode))
+        sub_agents.append(build_clarifier(clarification_mode, memory_enabled=memory_enabled))
     sub_agents.append(reprompter)
 
     with warnings.catch_warnings():
