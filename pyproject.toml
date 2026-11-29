@@ -7,8 +7,11 @@ dependencies = [
   "adk-atr-guardrail>=0.1.0",
   "google-adk[mcp]>=2.15,<3",
   "litellm",
+  "numpy>=2.4.6",
   "pathspec>=1.1.1",
+  "pynput>=1.8.2",
   "python-dotenv",
+  "sounddevice>=0.5.6",
 ]
 
 [project.scripts]
