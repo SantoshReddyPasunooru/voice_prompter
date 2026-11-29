@@ -166,12 +166,24 @@ async def test_live_memory_recalls_prior_session_content_not_derivable_from_file
     through add_session_to_memory/load_memory/preload_memory, not from
     anything context_gatherer could read off disk. Deliberately silly,
     project-file-independent content (a pirate parrot) rules out the
-    reprompter "recalling" it by coincidentally reading a matching file."""
+    reprompter "recalling" it by coincidentally reading a matching file.
+
+    Uses a unique user_id, not the "local" default the real CLI always
+    uses: SqliteMemoryService scopes memory by user_id (not session_id —
+    correctly, since "like last time" is meant to span sessions for the
+    same user), so this test previously collided with whatever the
+    developer had most recently done through the real CLI under "local"
+    and asserted on the wrong recalled content."""
+    import uuid
+
     from voice_prompter.runner import run_text
+
+    user_id = f"test-memory-{uuid.uuid4()}"
 
     first = await run_text(
         "write a short, funny prompt-writing request about training a pirate "
         "parrot to code in Python",
+        user_id=user_id,
         session_id="test-memory-live-a",
     )
     assert first.pending is None
@@ -179,6 +191,7 @@ async def test_live_memory_recalls_prior_session_content_not_derivable_from_file
     second = await run_text(
         "what did I ask you to write about last time? just tell me briefly, "
         "do not write a new prompt",
+        user_id=user_id,
         session_id="test-memory-live-b",
     )
     assert second.pending is None

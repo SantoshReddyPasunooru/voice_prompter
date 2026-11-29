@@ -13,7 +13,6 @@ _REQUIRED_SECTIONS = [
     "Context",
     "Constraints",
     "Assumptions",
-    "Open Questions",
     "Expected Output",
 ]
 
@@ -59,6 +58,31 @@ def test_instruction_handles_speech_artifacts():
     instruction = build_instruction()
     assert "filler words" in instruction
     assert "disfluencies" in instruction
+
+
+@pytest.mark.parametrize("mode", VALID_MODES)
+def test_instruction_never_outputs_open_questions_section(mode):
+    # The whole product premise: the target model gets no further access,
+    # so a dangling "Open Questions" section would just make it ask the
+    # user again -- exactly the failure this tool exists to prevent.
+    instruction = build_instruction(mode)
+    assert "Open Questions" not in instruction
+
+
+def test_instruction_states_the_self_containment_principle():
+    instruction = build_instruction()
+    assert "target model will see ONLY the text you write" in instruction
+    assert "no access to the user's project files, browser, notes, memory" in instruction
+
+
+def test_instruction_forbids_assuming_target_model_can_browse_or_read_files():
+    instruction = build_instruction()
+    assert "assumes the target model can browse a URL, read a file" in instruction
+
+
+def test_instruction_tells_assumptions_to_state_a_decision_not_a_question():
+    instruction = build_instruction()
+    assert 'Never leave something here phrased as "please clarify"' in instruction
 
 
 def test_build_reprompter_sets_output_key(monkeypatch):
