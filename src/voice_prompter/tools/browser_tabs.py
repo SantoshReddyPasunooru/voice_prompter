@@ -211,7 +211,14 @@ def read_tab_text(
             f'{window_index} javascript "document.body.innerText"'
         )
     text = _run_osascript(script)[:MAX_TAB_TEXT_CHARS]
-    return redact_secrets(text)
+    # The exact URL/title travel with the text itself, not just the earlier
+    # list_open_tabs_tool result — otherwise a model writing the final
+    # prompt later in the conversation has to recall the URL from memory
+    # instead of copying it, and reliably mangles it (confirmed live: a
+    # real tab at "https://adk.dev/live/" came out as "adk.dev/live/" in
+    # one run's output, with the user asking why the source link wasn't in
+    # the final prompt at all).
+    return f"Source URL: {match['url']}\nTab title: {match['title']}\n\n{redact_secrets(text)}"
 
 
 class _TextExtractor(HTMLParser):
@@ -253,7 +260,10 @@ def fetch_url_text(url: str, deny_list: tuple[str, ...] = ()) -> str:
     extractor = _TextExtractor()
     extractor.feed(raw_html)
     text = "\n".join(extractor.chunks)[:MAX_TAB_TEXT_CHARS]
-    return redact_secrets(text)
+    # Echoed back for the same reason read_tab_text echoes url/title: the
+    # exact URL should travel with the content, not rely on the model
+    # recalling the argument it passed in several turns ago.
+    return f"Source URL: {url}\n\n{redact_secrets(text)}"
 
 
 _UNTRUSTED_NOTE = (

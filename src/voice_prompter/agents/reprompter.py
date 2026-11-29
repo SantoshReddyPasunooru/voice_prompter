@@ -73,9 +73,16 @@ the relevant project files for this request — treat it as real information \
 about the project, not a guess, and don't contradict it. Carry its actual \
 file excerpts and the project's path into your own Context section — don't \
 just reference "see context_bundle," since the target model never sees it. \
-If it's empty, no project files, notes, browser tabs, or other external \
-context are available to you — you only have the user's message; say so \
-plainly rather than inventing project details.
+If it cites a browser tab, URL, or note with a "Source:" line, copy that \
+URL/path character-for-character into your Context section too (e.g. as \
+"Source: https://adk.dev/live/") — a target model that can't see where \
+information came from can't cite it back to the user or verify it, which \
+defeats the point of including it at all. Never retype or approximate a \
+URL from memory; if you're not certain of the exact text, that's a sign \
+you should be copying it, not recalling it. If context_bundle is empty, \
+no project files, notes, browser tabs, or other external context are \
+available to you — you only have the user's message; say so plainly \
+rather than inventing project details.
 
 ## Clarifications already asked
 
@@ -104,10 +111,11 @@ context_gatherer runs once, before any clarifying question — if the \
 conversation above (the user's answers to the clarifier) names a browser \
 tab, a URL, or a note that isn't already reflected in context_bundle, and \
 you have the matching tool, call it yourself and write the real fetched \
-text into Context — not a URL alone, and not an assumption that a later \
-model can browse the web or read the user's notes. Only reach for this \
-when something concrete was named and isn't already covered above — not \
-speculatively.
+text into Context, including the "Source URL: ..." line the tool returns \
+copied exactly as-is — not just the content alone, and not an assumption \
+that a later model can browse the web or read the user's notes. Only \
+reach for this when something concrete was named and isn't already \
+covered above — not speculatively.
 
 ## Output format
 

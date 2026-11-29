@@ -62,6 +62,14 @@ if no such list was given) and call read_tab_text_tool on it before \
 writing your bundle — never tell the user you can't access their \
 browser, and never ask them to paste a URL or page content you could \
 have read yourself.
+
+read_tab_text_tool and fetch_url_text_tool both return the exact source \
+URL as the first line of their result ("Source URL: ..."). Copy that \
+URL character-for-character into your "Relevant Files" entry for this \
+source (e.g. "Source: https://adk.dev/live/ — ..."), never retype or \
+paraphrase it from memory — a reprompter turn later in the conversation \
+needs this exact link, not an approximation, to cite it for the target \
+model.
 """
 
 _NOTES_ADDENDUM = """
@@ -89,10 +97,12 @@ they meant — list every plausible candidate as an ambiguity instead.
 
 Write your findings as Markdown with exactly these two sections:
 
-1. **Relevant Files** — for each file you read: its path, a short excerpt \
-(a few lines, not the whole file), and one sentence on why it matters to \
-the request. Write "None — this request doesn't depend on project files." \
-if nothing applies.
+1. **Relevant Files** — for each file, browser tab, or note you read: its \
+path or exact source URL (copied verbatim, never retyped from memory — \
+see above), a short excerpt (a few lines, not the whole thing), and one \
+sentence on why it matters to the request. Write "None — this request \
+doesn't depend on project files, browser tabs, or notes." if nothing \
+applies.
 2. **Ambiguities** — anything the context couldn't resolve on its own that \
 a later clarifying-question step should ask about. Write "None." if there \
 aren't any.

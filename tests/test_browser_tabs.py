@@ -106,6 +106,33 @@ def test_read_tab_text_raises_when_tab_not_found(monkeypatch):
         bt.read_tab_text("Google Chrome", 1, 1)
 
 
+def test_read_tab_text_echoes_the_exact_source_url_and_title(monkeypatch):
+    # Regression test: the model has to carry this forward into the final
+    # prompt's Context, several turns later — a live run mangled
+    # "https://adk.dev/live/" into "adk.dev/live/" when it had to recall
+    # the URL from an earlier list_open_tabs_tool call instead of reading
+    # it straight out of read_tab_text's own output.
+    monkeypatch.setattr(
+        bt,
+        "list_open_tabs",
+        lambda deny_list=(): [
+            {
+                "app": "Google Chrome",
+                "window_index": 1,
+                "tab_index": 1,
+                "active": True,
+                "title": "Live and voice agents - ADK",
+                "url": "https://adk.dev/live/",
+            }
+        ],
+    )
+    monkeypatch.setattr(bt, "_run_osascript", lambda script: "page body text")
+    result = bt.read_tab_text("Google Chrome", 1, 1)
+    assert "Source URL: https://adk.dev/live/" in result
+    assert "Tab title: Live and voice agents - ADK" in result
+    assert "page body text" in result
+
+
 class _FakeResponse(io.BytesIO):
     def __enter__(self):
         return self
@@ -123,6 +150,7 @@ def test_fetch_url_text_strips_html_and_redacts_secrets(monkeypatch):
     )
     monkeypatch.setattr(bt.urllib.request, "urlopen", lambda *a, **k: _FakeResponse(html))
     text = bt.fetch_url_text("https://example.com")
+    assert "Source URL: https://example.com" in text
     assert "Hello" in text
     assert "evil()" not in text
     assert "color:red" not in text
