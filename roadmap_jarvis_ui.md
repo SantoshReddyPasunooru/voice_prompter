@@ -47,10 +47,19 @@ talk to it, not what it does.
   cleanly support synthesizing arbitrary agent-generated text (e.g. the
   clarifier's question) outside of a live conversational turn, fall back to
   a dedicated TTS API (Google Cloud Text-to-Speech, Chirp).
-  - ⚠️ **Open business question, not an engineering one:** does a paying
-    subscriber bring their own `GOOGLE_API_KEY`, or does voice_prompter
-    proxy/pay for Gemini usage per subscriber? This changes the Billing
-    phase's scope materially and needs a decision before that phase starts.
+- **Decided: the subscription covers Gemini API usage.** Subscribers don't
+  bring their own `GOOGLE_API_KEY` for the desktop app (the free/open CLI
+  from `roadmap.md` still works exactly as it does today, BYOK, unaffected
+  — this decision is scoped to the new paid desktop product only).
+  Consequence: the desktop app's local agent runtime can **never hold a
+  real Gemini API key** — anyone could extract it from the installed app
+  and run up the business's bill with no subscription at all. Every model
+  call instead goes through a new server-side proxy (Phase 17) that checks
+  the caller's session/entitlement and meters usage against their plan
+  before forwarding to Gemini with the service's own key, which never
+  leaves the server. This is the standard pattern for "we pay for the
+  API usage" products, and it's why Phase 17 exists as its own phase
+  rather than a bullet inside Billing.
 - **Payment processor: Stripe**, as the default, reversible choice —
   Checkout + Customer Portal cover subscriptions with the least custom code.
 - **Voice-only clarifier mode is a new mode, not a replacement.** The
@@ -143,6 +152,10 @@ real-time protocol the Electron frontend can drive.
 - [ ] Decide and implement session handling for a desktop app (likely one
   active session at a time, vs. the CLI's `--session` flag for parallel
   sessions).
+- [ ] Point this service's model calls at the Phase 17 proxy instead of a
+  local `GOOGLE_API_KEY` (depends on Phase 17 existing, but the client-side
+  change here is small: swap the model client's base URL/auth, nothing
+  about the pipeline logic itself changes).
 
 **Done when:** a WebSocket client (a test script is fine) can drive one full
 voice turn end to end against the local service, exactly reproducing
@@ -196,15 +209,45 @@ cancellations, all reflected in what the app allows.
 - [ ] Entitlement gating in the local app: check subscription status before
   allowing full usage; define trial/grace-period behavior for lapsed
   payments.
-- [ ] ⚠️ Resolve the open question flagged above: does the subscription
-  cover Gemini API usage, or does the user still bring their own key? This
-  decides whether usage metering/limits are needed here at all.
+- [ ] Define each plan tier's included Gemini usage allowance, consumed by
+  Phase 17's metering — this phase owns the plan/price definitions, Phase
+  17 owns enforcing them per request.
 
 **Done when:** subscribing, letting a renewal fail, and then fixing the
 payment method all produce the correct entitlement state in the app, driven
 entirely by Stripe webhooks.
 
-### Phase 17 — Packaging, distribution & updates
+### Phase 17 — Gemini usage proxy & metering
+
+**Goal:** the desktop app never holds a real Gemini API key. Every model
+call from the local agent runtime (Phase 13) is authenticated against the
+caller's account and metered against their plan, with the actual Gemini
+key living only on the server.
+
+- [ ] Build a server-side proxy endpoint that accepts the local app's
+  authenticated requests (the session token from Phase 15) and forwards
+  them to Gemini using the service's own key — matching the google-genai
+  SDK's request/response shape (or using its custom `http_options`/base-URL
+  support) so Phase 13's pipeline code needs minimal change to call it.
+- [ ] Point the local agent's model client at the proxy's base URL instead
+  of Google's, scoped per authenticated session — no raw Gemini key ever
+  ships inside the desktop app bundle.
+- [ ] Usage metering: record tokens/requests per user per billing period.
+- [ ] Per-plan quota enforcement: once a subscriber exceeds their plan's
+  included usage (defined in Phase 16), throttle or reject further calls
+  with a clear "upgrade your plan" signal surfaced back to the app, rather
+  than a bare error.
+- [ ] Cost monitoring: a basic report or dashboard reconciling actual
+  Gemini spend against subscription revenue, so pricing can be sanity
+  checked against real usage once there are real subscribers.
+
+**Done when:** a request from the desktop app succeeds only when the
+caller has an active, non-exhausted subscription, is metered accurately
+against their plan's allowance, and the real Gemini API key is never
+present anywhere in the installed desktop app or its network traffic to
+the client.
+
+### Phase 18 — Packaging, distribution & updates
 
 **Goal:** a real, installable build a non-technical user could run.
 
