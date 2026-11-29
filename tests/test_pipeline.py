@@ -109,3 +109,58 @@ def test_memory_enabled_adds_preload_memory_to_clarifier(allow_list):
     clarifier = get_sub_agent(pipeline, "clarifier")
     # request_input is always present; memory_enabled adds preload_memory.
     assert len(clarifier.tools) == 2
+
+
+def test_browser_enabled_gives_clarifier_a_recovery_path(allow_list):
+    # context_gatherer runs once, before clarification -- clarifier also
+    # gets the browser tools so it can act on an answer like "use the
+    # Chrome tab" instead of claiming it can't.
+    pipeline = build_pipeline("gemini-3.1-flash-lite", allow_list, browser_enabled=True)
+    clarifier = get_sub_agent(pipeline, "clarifier")
+    assert len(clarifier.tools) == 1 + 3  # request_input + 3 browser tools
+
+
+def test_notes_enabled_gives_clarifier_a_recovery_path(allow_list):
+    pipeline = build_pipeline("gemini-3.1-flash-lite", allow_list, notes_enabled=True)
+    clarifier = get_sub_agent(pipeline, "clarifier")
+    assert len(clarifier.tools) == 1 + 1  # request_input + search_notes
+
+
+def test_browser_enabled_gives_reprompter_a_recovery_path(allow_list):
+    pipeline = build_pipeline("gemini-3.1-flash-lite", allow_list, browser_enabled=True)
+    reprompter = get_sub_agent(pipeline, "reprompter")
+    assert len(reprompter.tools) == 3
+
+
+def test_notes_enabled_gives_reprompter_a_recovery_path(allow_list):
+    pipeline = build_pipeline("gemini-3.1-flash-lite", allow_list, notes_enabled=True)
+    reprompter = get_sub_agent(pipeline, "reprompter")
+    assert len(reprompter.tools) == 1
+
+
+def test_context_gatherer_clarifier_reprompter_share_browser_and_notes_tools(allow_list):
+    # Not just "same count" -- the exact same tool callables, so enabling
+    # one of these never has to be wired into three places separately.
+    pipeline = build_pipeline(
+        "gemini-3.1-flash-lite", allow_list, browser_enabled=True, notes_enabled=True
+    )
+    context_gatherer = get_sub_agent(pipeline, "context_gatherer")
+    clarifier = get_sub_agent(pipeline, "clarifier")
+    reprompter = get_sub_agent(pipeline, "reprompter")
+
+    browser_and_notes_names = {
+        "list_open_tabs_tool",
+        "read_tab_text_tool",
+        "fetch_url_text_tool",
+        "search_notes_tool",
+    }
+    cg_tools = {t.__name__ for t in context_gatherer.tools if t.__name__ in browser_and_notes_names}
+    clarifier_tools = {
+        t.__name__ for t in clarifier.tools if getattr(t, "__name__", "") in browser_and_notes_names
+    }
+    reprompter_tools = {
+        t.__name__
+        for t in reprompter.tools
+        if getattr(t, "__name__", "") in browser_and_notes_names
+    }
+    assert cg_tools == clarifier_tools == reprompter_tools == browser_and_notes_names

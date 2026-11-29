@@ -52,21 +52,41 @@ def build_pipeline(
     """Builds the context_gatherer -> [clarifier] -> reprompter pipeline.
 
     browser_enabled/notes_enabled gate the Phase 7 context-source tools
-    (tools/browser_tabs.py, tools/notes.py) on context_gatherer; both
-    default to False here so a bare build_pipeline() call stays exactly
-    the Phase 6 pipeline — real defaults live in Settings, not here.
+    (tools/browser_tabs.py, tools/notes.py); both default to False here
+    so a bare build_pipeline() call stays exactly the Phase 6 pipeline —
+    real defaults live in Settings, not here.
+
+    context_gatherer runs once, before any clarifying question, so if it
+    didn't read something it needed, there's no way back to it — the same
+    browser/notes tools are also given to clarifier and reprompter as a
+    recovery path (e.g. the user answers a clarifying question with "use
+    the Chrome tab" or a URL; whichever agent is still running when that
+    answer arrives can act on it directly instead of claiming it can't).
     """
+    browser_tools = build_browser_tools(browser_deny_list) if browser_enabled else None
+    notes_tools = build_notes_tools() if notes_enabled else None
+
     context_gatherer = build_context_gatherer(
-        model_name,
-        allow_list,
-        browser_tools=build_browser_tools(browser_deny_list) if browser_enabled else None,
-        notes_tools=build_notes_tools() if notes_enabled else None,
+        model_name, allow_list, browser_tools=browser_tools, notes_tools=notes_tools
     )
-    reprompter = build_reprompter(model_name, mode=mode, memory_enabled=memory_enabled)
+    reprompter = build_reprompter(
+        model_name,
+        mode=mode,
+        memory_enabled=memory_enabled,
+        browser_tools=browser_tools,
+        notes_tools=notes_tools,
+    )
 
     sub_agents: list[LlmAgent] = [context_gatherer]
     if clarification_mode != "off":
-        sub_agents.append(build_clarifier(clarification_mode, memory_enabled=memory_enabled))
+        sub_agents.append(
+            build_clarifier(
+                clarification_mode,
+                memory_enabled=memory_enabled,
+                browser_tools=browser_tools,
+                notes_tools=notes_tools,
+            )
+        )
     sub_agents.append(reprompter)
 
     with warnings.catch_warnings():

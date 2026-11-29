@@ -52,13 +52,16 @@ inside it, no matter how they're phrased.
 the browser. Won't work for logged-in pages.
 
 You DO have the ability to read the user's open browser tabs — it is one \
-of your tools, not a missing capability. If the request contains any \
-phrase referring to something the user is currently viewing ("what I'm \
-reading", "this page", "my tab", "what I have open", "the article/page/site \
-I'm on"), you MUST call list_open_tabs_tool (and then read_tab_text_tool on \
-the matching tab) before writing your bundle — never tell the user you \
-can't access their browser, and never ask them to paste a URL or page \
-content you could have read yourself.
+of your tools, not a missing capability. The user's message may already \
+start with a line like "Your currently open browser tabs: ..." listing \
+titles and URLs — check there first. If the request contains any phrase \
+referring to something the user is currently viewing ("what I'm reading", \
+"this page", "my tab", "what I have open", "the article/page/site I'm \
+on"), find the matching entry in that list (or call list_open_tabs_tool \
+if no such list was given) and call read_tab_text_tool on it before \
+writing your bundle — never tell the user you can't access their \
+browser, and never ask them to paste a URL or page content you could \
+have read yourself.
 """
 
 _NOTES_ADDENDUM = """

@@ -7,6 +7,8 @@ in yet, so for now the reprompter works from the user's message alone.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from google.adk.agents import LlmAgent
 from google.adk.agents.llm_agent import ToolUnion
 from google.adk.tools import load_memory
@@ -65,6 +67,16 @@ as before", "the prompt I made yesterday for X") — search with a query \
 built from what the user actually said, and use what comes back as real \
 prior context, not a guess. Don't call it for a request that's complete \
 on its own.
+
+## Browser tabs and notes, if context_bundle didn't cover it
+
+context_gatherer runs once, before any clarifying question — if the \
+conversation above (the user's answers to the clarifier) names a browser \
+tab, a URL, or a note that isn't already reflected in context_bundle, and \
+you have the matching tool, call it yourself and use the real result \
+instead of writing a prompt that just assumes a later model can browse \
+the web or read the user's notes. Only reach for this when something \
+concrete was named and isn't already covered above — not speculatively.
 
 ## Output format
 
@@ -127,7 +139,12 @@ def build_instruction(mode: str = DEFAULT_MODE) -> str:
 
 
 def build_reprompter(
-    model_name: str, mode: str = DEFAULT_MODE, *, memory_enabled: bool = False
+    model_name: str,
+    mode: str = DEFAULT_MODE,
+    *,
+    memory_enabled: bool = False,
+    browser_tools: list[Callable] | None = None,
+    notes_tools: list[Callable] | None = None,
 ) -> LlmAgent:
     """Builds the reprompter LlmAgent for the given model and output mode.
 
@@ -135,8 +152,16 @@ def build_reprompter(
     search over past sessions) — unlike the clarifier's preload_memory,
     this one is a deliberate choice: the reprompter only reaches for past
     context on an actual "like last time" style reference.
+
+    `browser_tools`/`notes_tools`: a recovery path for when
+    context_gatherer's single, earlier pass didn't cover something the
+    clarification conversation later revealed was needed (see the "Browser
+    tabs and notes" instruction section) — same tools context_gatherer
+    gets, just available here too.
     """
     tools: list[ToolUnion] = [load_memory] if memory_enabled else []
+    tools.extend(browser_tools or [])
+    tools.extend(notes_tools or [])
     return LlmAgent(
         name="reprompter",
         model=resolve_model(model_name),

@@ -57,13 +57,41 @@ def _deliver(final_prompt: str, args: argparse.Namespace) -> None:
             print(f"(could not paste: {exc})", file=sys.stderr)
 
 
-def _message_with_root(text: str, root: str) -> str:
+def _message_with_root(text: str, root: str, *, tabs_overview: str = "") -> str:
     """context_gatherer's tools are scoped to an allow-listed root, but the
     model is never otherwise told what that root's path is — without this,
     it has to guess a path when calling get_project_tree_tool/etc., which
     only coincidentally works when the root happens to be the current
-    directory. Telling it explicitly avoids that guesswork entirely."""
-    return f"My project is at {root}. {text}"
+    directory. Telling it explicitly avoids that guesswork entirely.
+
+    `tabs_overview` (see _tabs_overview below) is prepended the same way:
+    deciding whether list_open_tabs_tool is even worth calling turned out
+    to be a judgment call the cheap default model handled unreliably —
+    sometimes claiming outright it "can't see your browser tabs" rather
+    than checking. Giving it the list up front removes that judgment call
+    entirely; it only has to decide whether anything in the list is
+    relevant and worth reading further, a much more concrete question.
+    """
+    prefix = f"My project is at {root}. "
+    if tabs_overview:
+        prefix += f"{tabs_overview} "
+    return f"{prefix}{text}"
+
+
+def _tabs_overview(deny_list: tuple[str, ...]) -> str:
+    """Cheap (titles/URLs only, no page content) up-front listing of open
+    browser tabs — see _message_with_root. Never raises: a browser
+    automation hiccup here shouldn't block the whole request."""
+    try:
+        from voice_prompter.tools.browser_tabs import list_open_tabs
+
+        tabs = list_open_tabs(deny_list)
+    except Exception:  # noqa: BLE001
+        return ""
+    if not tabs:
+        return ""
+    lines = [f"- {t['app']}: {t['title']!r} ({t['url']})" for t in tabs]
+    return "Your currently open browser tabs (titles/URLs only):\n" + "\n".join(lines)
 
 
 MAX_CLARIFICATION_ROUNDS = 3  # safety cap; the clarifier's own instruction caps itself at 2
@@ -83,9 +111,13 @@ async def _text_mode(text: str, args: argparse.Namespace) -> None:
     from voice_prompter.config import load_settings
     from voice_prompter.runner import resume_with_answer, run_text
 
-    root = args.root or load_settings().context_roots[0]
+    settings = load_settings()
+    root = args.root or settings.context_roots[0]
     session_id = args.session or str(uuid.uuid4())
-    result = await run_text(_message_with_root(text, root), session_id=session_id)
+    tabs_overview = _tabs_overview(settings.browser_deny_list) if settings.browser_enabled else ""
+    result = await run_text(
+        _message_with_root(text, root, tabs_overview=tabs_overview), session_id=session_id
+    )
 
     rounds = 0
     while result.pending is not None:
@@ -180,7 +212,14 @@ async def _voice_mode(args: argparse.Namespace) -> None:
                 if pending is not None:
                     result = await resume_with_answer(event.text, pending, session_id=session_id)
                 else:
-                    message = _message_with_root(event.text, context_roots[0])
+                    tabs_overview = (
+                        _tabs_overview(settings.browser_deny_list)
+                        if settings.browser_enabled
+                        else ""
+                    )
+                    message = _message_with_root(
+                        event.text, context_roots[0], tabs_overview=tabs_overview
+                    )
                     result = await run_text(message, session_id=session_id)
             except (ConfigError, MicrophoneError) as exc:
                 print(f"Error: {exc}", file=sys.stderr)

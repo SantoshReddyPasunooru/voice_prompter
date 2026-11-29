@@ -12,6 +12,8 @@ run with a matching FunctionResponse. See runner.py for the resume logic.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from google.adk.agents import LlmAgent
 from google.adk.agents.llm_agent import ToolUnion
 from google.adk.tools import preload_memory, request_input
@@ -44,6 +46,23 @@ If memory from earlier sessions was preloaded above the user's message \
 (e.g. "always use pytest", "target is Claude Code" from a past answer), \
 treat it as already settled — never ask again about something a past \
 answer already covers.
+
+If the request mentions something the user is currently viewing ("what \
+I'm reading", "this page", "my tab") and context_bundle above doesn't \
+already cover it, check whether the user's message started with a line \
+like "Your currently open browser tabs: ..." — if so, find the matching \
+entry and call read_tab_text_tool on it yourself before asking anything. \
+If you have list_open_tabs_tool but no such line was given, call it \
+yourself first. Only ask the user for a URL or pasted text if no open tab \
+plausibly matches, or you don't have these tools at all — never just \
+claim you can't see their browser without having checked.
+
+If you have browser/notes tools and the user's answer gives you something \
+you can now resolve directly (e.g. they confirm which tab, name their \
+notes, or paste a URL), call the matching tool yourself right now and put \
+the real result in your output — do not tell the user you can't access \
+their browser/notes (you can, via those tools) and do not ask another \
+round just to relay back what you could fetch yourself.
 
 Do not ask about things that don't matter — styling preferences with no \
 stated requirement, or anything you could reasonably assume. Those become \
@@ -108,7 +127,12 @@ def build_instruction(mode: str = "auto") -> str:
 
 
 def build_clarifier(
-    mode: str = "auto", *, model_name: str = DEFAULT_MODEL, memory_enabled: bool = False
+    mode: str = "auto",
+    *,
+    model_name: str = DEFAULT_MODEL,
+    memory_enabled: bool = False,
+    browser_tools: list[Callable] | None = None,
+    notes_tools: list[Callable] | None = None,
 ) -> LlmAgent:
     """Builds the clarifier LlmAgent.
 
@@ -121,10 +145,20 @@ def build_clarifier(
     automatically (the model never calls it) before every turn and injects
     anything relevant from past sessions — this is how "don't ask what was
     already answered last time" works, with no extra tool call needed.
+
+    `browser_tools`/`notes_tools`: context_gatherer runs once, before any
+    clarifying question is asked, so if it didn't read something it
+    needed, there's no way back to it — the clarifier is the one actually
+    in conversation with the user, so it also gets these tools as a
+    recovery path (e.g. the user says "use the Chrome tab" in answer to a
+    question; the clarifier can act on that immediately instead of saying
+    it can't, which it otherwise genuinely couldn't).
     """
     tools: list[ToolUnion] = [request_input]
     if memory_enabled:
         tools.append(preload_memory)
+    tools.extend(browser_tools or [])
+    tools.extend(notes_tools or [])
     return LlmAgent(
         name="clarifier",
         model=resolve_model(model_name),
