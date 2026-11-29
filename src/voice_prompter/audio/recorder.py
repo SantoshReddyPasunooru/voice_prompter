@@ -65,8 +65,12 @@ class AudioRecorder:
         if self._loop is not None:
             self._loop.call_soon_threadsafe(self._queue.put_nowait, resampled)
 
-    def start(self) -> None:
-        self._loop = asyncio.get_event_loop()
+    def start(self, loop: asyncio.AbstractEventLoop | None = None) -> None:
+        """Starts capture. Pass `loop` explicitly when calling from a
+        non-asyncio thread (e.g. a pynput hotkey callback) — without it,
+        this assumes it's being called from the running event loop's own
+        thread."""
+        self._loop = loop or asyncio.get_event_loop()
         if self._save_path is not None:
             self._wav_writer = wave.open(str(self._save_path), "wb")
             self._wav_writer.setnchannels(1)

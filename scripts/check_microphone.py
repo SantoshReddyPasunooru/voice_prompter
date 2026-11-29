@@ -85,7 +85,7 @@ async def run_hotkey(
 
     def on_press() -> None:
         print("\n[listening... speak now]")
-        recorder.start()
+        recorder.start(loop=loop)  # called from pynput's listener thread, not the asyncio thread
         asyncio.run_coroutine_threadsafe(transcriber.start_turn(), loop)
         nonlocal sender_task
         sender_task = asyncio.run_coroutine_threadsafe(send_chunks(), loop)

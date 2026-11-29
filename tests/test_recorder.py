@@ -1,4 +1,5 @@
 import asyncio
+import threading
 import wave
 
 import numpy as np
@@ -6,6 +7,23 @@ import sounddevice as sd
 
 from voice_prompter.audio.devices import InputDevice
 from voice_prompter.audio.recorder import AudioRecorder, MicrophoneError, translate_microphone_error
+
+
+class _FakeStream:
+    """Stands in for sd.InputStream so start() can be exercised without
+    touching real audio hardware."""
+
+    def __init__(self, **_kwargs):
+        pass
+
+    def start(self):
+        pass
+
+    def stop(self):
+        pass
+
+    def close(self):
+        pass
 
 
 def _device(rate: float = 48000.0) -> InputDevice:
@@ -76,3 +94,34 @@ async def test_chunks_stops_on_none_sentinel():
 
     collected = [chunk async for chunk in recorder.chunks()]
     assert collected == [b"abc"]
+
+
+async def test_start_with_no_loop_arg_uses_running_loop(monkeypatch):
+    monkeypatch.setattr(sd, "InputStream", _FakeStream)
+    recorder = AudioRecorder(device=_device())
+    recorder.start()
+    assert recorder._loop is asyncio.get_running_loop()
+
+
+def test_start_from_non_asyncio_thread_requires_explicit_loop(monkeypatch):
+    """Regression test: a pynput hotkey callback runs on its own thread, not
+    the asyncio thread — calling start() there without passing `loop`
+    explicitly used to crash with "no current event loop in thread"."""
+    monkeypatch.setattr(sd, "InputStream", _FakeStream)
+    recorder = AudioRecorder(device=_device())
+    loop = asyncio.new_event_loop()
+    errors: list[Exception] = []
+
+    def run_in_thread() -> None:
+        try:
+            recorder.start(loop=loop)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    thread = threading.Thread(target=run_in_thread)
+    thread.start()
+    thread.join()
+
+    assert not errors
+    assert recorder._loop is loop
+    loop.close()
