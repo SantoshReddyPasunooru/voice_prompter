@@ -21,12 +21,22 @@ class StubLlm(BaseLlm):
 
 
 @pytest.fixture
-def stubbed_runner(monkeypatch):
+def stubbed_runner(monkeypatch, tmp_path):
     monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
 
     from voice_prompter import agent, runner
 
-    agent.root_agent.model = StubLlm(model="stub")
+    # root_agent is now the context_gatherer -> reprompter pipeline (Phase
+    # 5); both sub-agents need stubbing so no real network call happens.
+    # monkeypatch.setattr (not plain assignment) so this is restored after
+    # the test — these are the same shared singletons live tests use, and
+    # a leaked stub would make a "live" test silently pass against fake
+    # data instead of ever hitting the real API.
+    monkeypatch.setattr(agent.context_gatherer, "model", StubLlm(model="stub"))
+    monkeypatch.setattr(agent.reprompter, "model", StubLlm(model="stub"))
+    # Use a throwaway session DB so tests never write into the real
+    # project's .adk/session.db.
+    monkeypatch.setattr(runner, "DEFAULT_SESSION_DB_PATH", tmp_path / "test_session.db")
     runner._runner = None
     runner._checked_credentials = False
     yield runner
@@ -53,3 +63,19 @@ async def test_run_text_reuses_session_history(stubbed_runner):
         if event.author == "user" and part.text
     ]
     assert user_texts == ["first turn", "second turn"]
+
+
+def test_stub_model_is_restored_after_the_fixture(stubbed_runner):
+    """Regression test: stubbed_runner used to mutate the shared
+    agent.context_gatherer/reprompter singletons with plain assignment,
+    never restoring them — a leaked StubLlm would make a later "live" test
+    silently run against fake data instead of the real API. This test's
+    own body doesn't matter; what matters is the assertion that runs
+    after it, once monkeypatch has torn the fixture down."""
+
+
+def test_stub_model_was_actually_restored():
+    from voice_prompter import agent
+
+    assert not isinstance(agent.context_gatherer.model, StubLlm)
+    assert not isinstance(agent.reprompter.model, StubLlm)

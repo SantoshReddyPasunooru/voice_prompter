@@ -27,3 +27,21 @@ def test_plugins_is_a_list():
     from voice_prompter import agent
 
     assert isinstance(agent.app.plugins, list)
+
+
+def test_root_agent_is_the_context_gatherer_reprompter_pipeline():
+    from voice_prompter import agent
+
+    assert [a.name for a in agent.root_agent.sub_agents] == ["context_gatherer", "reprompter"]
+    assert agent.context_gatherer is agent.root_agent.sub_agents[0]
+    assert agent.reprompter is agent.root_agent.sub_agents[1]
+
+
+def test_events_compaction_config_is_set():
+    from voice_prompter import agent
+
+    config = agent.app.events_compaction_config
+    assert config is not None
+    assert config.token_threshold == 8000
+    assert config.event_retention_size == 6
+    assert config.summarizer is not None

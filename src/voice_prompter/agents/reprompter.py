@@ -33,11 +33,16 @@ never state a guess as if the user gave it to you as fact.
 
 ## Context available to you
 
-No project files, notes, browser tabs, or other external context are \
-available to you yet — you only have the user's message. If the request \
-implies context you don't have (e.g. "fix the bug in my auth service"), \
-note the missing information under Open Questions or Assumptions instead \
-of inventing specifics.
+{context_bundle?}
+
+The section above, if present, was gathered by a separate agent that read \
+the relevant project files for this request — treat it as real information \
+about the project, not a guess, and don't contradict it. If it's empty, no \
+project files, notes, browser tabs, or other external context are \
+available to you — you only have the user's message. Either way, if the \
+request implies context you don't have (e.g. "fix the bug in my auth \
+service" with no matching file found above), note the missing information \
+under Open Questions or Assumptions instead of inventing specifics.
 
 ## Output format
 

@@ -2,29 +2,46 @@
 
 from __future__ import annotations
 
-from adk_atr_guardrail import AtrGuardrailPlugin
 from google.adk.apps import App, ResumabilityConfig
+from google.adk.apps._configs import EventsCompactionConfig
+from google.adk.apps.llm_event_summarizer import LlmEventSummarizer
 from google.adk.plugins import ReflectAndRetryToolPlugin
 
-from voice_prompter.agents.reprompter import DEFAULT_MODE, build_reprompter
-from voice_prompter.config import load_settings
+from voice_prompter.agents.pipeline import build_pipeline, get_sub_agent
+from voice_prompter.agents.reprompter import DEFAULT_MODE
+from voice_prompter.config import load_settings, resolve_llm
+from voice_prompter.plugins import ScopedAtrGuardrailPlugin
+from voice_prompter.tools.safety import AllowList
 
 _settings = load_settings()
+_allow_list = AllowList.from_paths(list(_settings.context_roots))
 
-root_agent = build_reprompter(_settings.model, mode=DEFAULT_MODE)
+root_agent = build_pipeline(_settings.model, _allow_list, mode=DEFAULT_MODE)
+context_gatherer = get_sub_agent(root_agent, "context_gatherer")
+reprompter = get_sub_agent(root_agent, "reprompter")
 
 app = App(
     name="voice_prompter",
     root_agent=root_agent,
     resumability_config=ResumabilityConfig(is_resumable=True),
     plugins=[
-        # Blocks prompt injection and tampered tool arguments before they
-        # reach the model or a tool. Matters most once context_gatherer
-        # (Phase 2) reads untrusted file content — registered here now so
-        # Phase 5's full pipeline doesn't need to remember to add it.
-        AtrGuardrailPlugin(),
+        # Blocks a malicious user message or tool argument. The full
+        # AtrGuardrailPlugin's before_model_callback also scans context
+        # gathered from files, which false-positives on ordinary source
+        # code (see plugins.py) — this scoped version drops only that
+        # check, keeping the other two.
+        ScopedAtrGuardrailPlugin(),
         # Retries a failed tool call (e.g. a file that moved) instead of
         # ending the whole run.
         ReflectAndRetryToolPlugin(),
     ],
+    # Keeps long follow-up sessions (Phase 5.6/5.7 — repeated edits reusing
+    # the same session) from overflowing the context window: once a turn's
+    # prompt tokens hit token_threshold, older events are summarized,
+    # keeping only the last event_retention_size raw events in full.
+    events_compaction_config=EventsCompactionConfig(
+        summarizer=LlmEventSummarizer(llm=resolve_llm(_settings.model)),
+        token_threshold=8000,
+        event_retention_size=6,
+    ),
 )

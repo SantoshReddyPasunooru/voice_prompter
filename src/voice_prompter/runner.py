@@ -1,25 +1,37 @@
-"""Programmatic entry point: send one message to the app, get the reply text."""
+"""Programmatic entry point: send one message to the app, get the reply text.
+
+Uses a SQLite-backed session service (not InMemoryRunner) so prompt
+history survives between CLI invocations, matching what `adk web`/`adk
+run` already do with their own .adk/session.db.
+"""
 
 from __future__ import annotations
 
-from google.adk.runners import InMemoryRunner
+from pathlib import Path
+
+from google.adk.runners import Runner
+from google.adk.sessions.sqlite_session_service import SqliteSessionService
 from google.genai import types
 
 from voice_prompter.agent import app
 from voice_prompter.config import check_credentials, load_settings
 
-_runner: InMemoryRunner | None = None
+DEFAULT_SESSION_DB_PATH = load_settings().project_root / ".adk" / "session.db"
+
+_runner: Runner | None = None
 _checked_credentials = False
 
 
-def _get_runner() -> InMemoryRunner:
+def _get_runner() -> Runner:
     global _runner
     if _runner is None:
-        _runner = InMemoryRunner(app=app)
+        db_path = Path(DEFAULT_SESSION_DB_PATH)
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        _runner = Runner(app=app, session_service=SqliteSessionService(db_path=str(db_path)))
     return _runner
 
 
-async def _ensure_session(runner: InMemoryRunner, user_id: str, session_id: str | None):
+async def _ensure_session(runner: Runner, user_id: str, session_id: str | None):
     if session_id is not None:
         existing = await runner.session_service.get_session(
             app_name=app.name, user_id=user_id, session_id=session_id

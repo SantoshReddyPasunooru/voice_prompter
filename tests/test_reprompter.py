@@ -47,6 +47,14 @@ def test_instruction_forbids_inventing_requirements():
     assert "Assumptions" in instruction
 
 
+def test_instruction_references_context_bundle_state_optionally():
+    # "?" makes this an optional ADK state placeholder — it must resolve to
+    # an empty string (not raise) when context_gatherer hasn't run, e.g.
+    # when the reprompter is used standalone.
+    instruction = build_instruction()
+    assert "{context_bundle?}" in instruction
+
+
 def test_instruction_handles_speech_artifacts():
     instruction = build_instruction()
     assert "filler words" in instruction

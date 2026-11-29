@@ -8,6 +8,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from dotenv import load_dotenv
+from google.adk.models.base_llm import BaseLlm
+from google.adk.models.google_llm import Gemini
 from google.adk.models.lite_llm import LiteLlm
 
 _KNOWN_INTEGRATIONS = frozenset(
@@ -75,9 +77,11 @@ def _load_integrations(project_root: Path) -> dict[str, bool]:
     return integrations
 
 
-def _load_context_roots(project_root: Path) -> tuple[str, ...]:
-    """Always includes `project_root`; `[context] extra_roots` in
-    voice_prompter.toml adds more (e.g. "~/projects", "~/notes")."""
+def _load_context_roots(project_root: Path, scope_root: Path) -> tuple[str, ...]:
+    """`scope_root` (the project being worked on — the current working
+    directory by default) is always included; `[context] extra_roots` in
+    voice_prompter.toml (looked up next to voice_prompter itself, via
+    `project_root`) adds more (e.g. "~/projects", "~/notes")."""
     toml_path = project_root / "voice_prompter.toml"
     extra: list[str] = []
     if toml_path.is_file():
@@ -89,17 +93,23 @@ def _load_context_roots(project_root: Path) -> tuple[str, ...]:
                 f"Unknown context key(s) in voice_prompter.toml: {', '.join(sorted(unknown))}"
             )
         extra = list(raw.get("extra_roots", []))
-    return (str(project_root), *extra)
+    return (str(scope_root), *extra)
 
 
-def load_settings(project_root: Path | None = None) -> Settings:
+def load_settings(project_root: Path | None = None, scope_root: Path | None = None) -> Settings:
+    """`project_root` is where voice_prompter itself lives (for .env,
+    voice_prompter.toml). `scope_root` is the project context_gatherer
+    should read from — the current working directory by default, since
+    voice_prompter is meant to be run from inside the project you're
+    asking about, not from inside voice_prompter's own source tree."""
     root = project_root or _PROJECT_ROOT
+    scope = scope_root or Path.cwd()
     return Settings(
         model=os.environ.get("VP_MODEL", DEFAULT_MODEL),
         log_level=os.environ.get("VP_LOG_LEVEL", "WARNING"),
         integrations=_load_integrations(root),
         project_root=root,
-        context_roots=_load_context_roots(root),
+        context_roots=_load_context_roots(root, scope),
     )
 
 
@@ -109,6 +119,16 @@ def resolve_model(name: str) -> str | LiteLlm:
     if "/" in name:
         return LiteLlm(model=name)
     return name
+
+
+def resolve_llm(name: str) -> BaseLlm:
+    """Like resolve_model, but always returns a concrete BaseLlm instance
+    (never a bare string) — needed by APIs that require an actual model
+    object, e.g. LlmEventSummarizer for session compaction."""
+    resolved = resolve_model(name)
+    if isinstance(resolved, str):
+        return Gemini(model=resolved)
+    return resolved
 
 
 def check_credentials(model_name: str) -> None:
