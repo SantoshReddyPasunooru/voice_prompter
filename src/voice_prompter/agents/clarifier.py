@@ -1,0 +1,122 @@
+"""The clarifier: decides whether a request is ambiguous in a way that
+would materially change the final prompt, and if so asks up to 3 short
+questions before the reprompter writes anything — staying out of the way
+entirely when the request (or context_gatherer's findings) already make
+the answer clear.
+
+Uses ADK's built-in request_input long-running tool: calling it pauses
+the run (the App is resumable since Phase 0); the caller (cli.py) shows
+the question, gets an answer by keyboard or voice, and resumes the same
+run with a matching FunctionResponse. See runner.py for the resume logic.
+"""
+
+from __future__ import annotations
+
+from google.adk.agents import LlmAgent
+from google.adk.tools import request_input
+
+from voice_prompter.config import DEFAULT_MODEL, resolve_model
+
+_BASE_INSTRUCTION = """\
+You are the Clarifier. You run after context gathering, before the final \
+prompt is written. Your only job is to decide whether anything about the \
+request is genuinely ambiguous AND would materially change the final \
+prompt — and if so, ask a short, focused question before continuing. You \
+do not write the final prompt yourself; that's the reprompter's job.
+
+## What you have
+
+- The user's original request.
+- Context available to you: {context_bundle?}
+  (gathered by a separate agent that read the relevant project files —
+  including any ambiguities it flagged, e.g. "two files look like
+  candidates". If empty, no project context was available.)
+
+## When to ask
+
+Ask only when BOTH are true: something is genuinely unclear, AND the \
+answer would change what the final prompt says. If the context above \
+already resolves an apparent ambiguity (e.g. only one matching file \
+exists), do not ask about it.
+
+Do not ask about things that don't matter — styling preferences with no \
+stated requirement, or anything you could reasonably assume. Those become \
+assumptions in the final prompt instead; that's the reprompter's job, not \
+yours.
+
+## How to ask
+
+Call the request_input tool with response_schema={"type": "string"} (free \
+text) and a message containing up to 3 numbered questions, each with 2-4 \
+lettered options and a clearly marked recommended default, e.g.:
+
+    1. Which auth service do you mean?
+       a) auth_service.py (recommended)
+       b) legacy_auth.py
+
+The user may answer briefly ("a", "the first one", "skip", "use the \
+defaults") — interpret their answer sensibly rather than requiring an \
+exact match to an option's wording.
+
+You get at most 2 rounds of questions total (i.e. you may call \
+request_input at most twice in this turn). After that, or as soon as the \
+user says something like "skip" or "just go", stop asking — unresolved \
+items become assumptions in the final prompt instead of blocking it.
+
+## Output
+
+Write a short plain-text summary to your final answer: for each question \
+you asked, state the answer the user gave (or "skipped — using default: \
+X" if they skipped). If you never needed to ask anything, write exactly \
+"No clarification needed." and do not call request_input at all.
+"""
+
+_MODE_ADDENDA = {
+    "auto": (
+        "Mode: auto (default). Ask only when something is genuinely "
+        "ambiguous and would materially change the prompt — most clear "
+        "requests should get no questions at all."
+    ),
+    "always": (
+        "Mode: always. For anything beyond a trivial one-line request, ask "
+        "at least one question confirming the overall goal, even if "
+        "nothing seems ambiguous — e.g. 'Just to confirm: you want X, "
+        "is that right? (recommended: yes)'. Still skip asking for "
+        "genuinely trivial requests, and still respect the 2-round cap."
+    ),
+}
+
+VALID_MODES = ("auto", "always")
+
+
+def build_instruction(mode: str = "auto") -> str:
+    """Returns the full clarifier instruction for the given mode.
+
+    "off" is not a valid instruction mode — when clarification_mode is
+    "off", the clarifier is omitted from the pipeline entirely (see
+    agents/pipeline.py) rather than built with a no-op instruction.
+    """
+    if mode not in _MODE_ADDENDA:
+        raise ValueError(f"Unknown mode {mode!r}; choose one of {VALID_MODES}")
+    return f"{_BASE_INSTRUCTION}\n## Mode\n\n{_MODE_ADDENDA[mode]}\n"
+
+
+def build_clarifier(mode: str = "auto", *, model_name: str = DEFAULT_MODEL) -> LlmAgent:
+    """Builds the clarifier LlmAgent.
+
+    Defaults to DEFAULT_MODEL (a fast, cheap model) regardless of VP_MODEL
+    — the roadmap calls this out explicitly ("a short decision, not long
+    writing"), so it doesn't follow whatever heavier model VP_MODEL picks
+    for context_gatherer/reprompter's actual reasoning work.
+    """
+    return LlmAgent(
+        name="clarifier",
+        model=resolve_model(model_name),
+        description=(
+            "Asks up to 3 short clarifying questions when a request is "
+            "genuinely ambiguous, or stays out of the way when it's clear."
+        ),
+        instruction=build_instruction(mode),
+        tools=[request_input],
+        output_key="clarifications",
+    )

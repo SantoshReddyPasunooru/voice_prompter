@@ -1,4 +1,5 @@
-"""Programmatic entry point: send one message to the app, get the reply text.
+"""Programmatic entry point: send one message to the app, get the reply
+text — or a pending clarifying question if the clarifier paused the run.
 
 Uses a SQLite-backed session service (not InMemoryRunner) so prompt
 history survives between CLI invocations, matching what `adk web`/`adk
@@ -7,10 +8,17 @@ run` already do with their own .adk/session.db.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 
 from google.adk.runners import Runner
 from google.adk.sessions.sqlite_session_service import SqliteSessionService
+
+# Private module, but this is the only place the request_input tool's
+# function-call name is defined — same situation as EventsCompactionConfig
+# in agent.py. Hardcoding the literal instead would silently drift out of
+# sync if ADK ever renames it; importing it fails loudly instead.
+from google.adk.utils._function_call_names import REQUEST_INPUT_FUNCTION_CALL_NAME
 from google.genai import types
 
 from voice_prompter.agent import app
@@ -20,6 +28,24 @@ DEFAULT_SESSION_DB_PATH = load_settings().project_root / ".adk" / "session.db"
 
 _runner: Runner | None = None
 _checked_credentials = False
+
+
+@dataclass(frozen=True)
+class PendingClarification:
+    """A paused run waiting for the clarifier's question to be answered."""
+
+    call_id: str
+    call_name: str
+    question: str
+
+
+@dataclass(frozen=True)
+class RunResult:
+    """Either a finished run (final_text set) or one paused for a
+    clarifying question (pending set) — never both."""
+
+    final_text: str | None = None
+    pending: PendingClarification | None = None
 
 
 def _get_runner() -> Runner:
@@ -43,8 +69,36 @@ async def _ensure_session(runner: Runner, user_id: str, session_id: str | None):
     )
 
 
-async def run_text(text: str, *, user_id: str = "local", session_id: str | None = None) -> str:
-    """Sends one user message to the app and returns the final reply text."""
+async def _drive(
+    runner: Runner, user_id: str, session_id: str, content: types.Content
+) -> RunResult:
+    final_text: str | None = None
+    pending: PendingClarification | None = None
+
+    async for event in runner.run_async(
+        user_id=user_id, session_id=session_id, new_message=content
+    ):
+        for fc in event.get_function_calls() or []:
+            if fc.name == REQUEST_INPUT_FUNCTION_CALL_NAME:
+                pending = PendingClarification(
+                    call_id=fc.id, call_name=fc.name, question=(fc.args or {}).get("message", "")
+                )
+        if event.is_final_response() and event.content and event.content.parts:
+            final_text = "".join(part.text or "" for part in event.content.parts)
+
+    if pending is not None:
+        return RunResult(pending=pending)
+    if final_text is None:
+        raise RuntimeError("Run ended with no final response text and no pending question.")
+    return RunResult(final_text=final_text)
+
+
+async def run_text(
+    text: str, *, user_id: str = "local", session_id: str | None = None
+) -> RunResult:
+    """Sends one user message to the app. Returns a RunResult: either
+    `.final_text` (done) or `.pending` (the clarifier is waiting for an
+    answer — call resume_with_answer to continue)."""
     global _checked_credentials
     if not _checked_credentials:
         check_credentials(load_settings().model)
@@ -52,16 +106,23 @@ async def run_text(text: str, *, user_id: str = "local", session_id: str | None 
 
     runner = _get_runner()
     session = await _ensure_session(runner, user_id, session_id)
-
     content = types.Content(role="user", parts=[types.Part.from_text(text=text)])
+    return await _drive(runner, user_id, session.id, content)
 
-    final_text: str | None = None
-    async for event in runner.run_async(
-        user_id=user_id, session_id=session.id, new_message=content
-    ):
-        if event.is_final_response() and event.content and event.content.parts:
-            final_text = "".join(part.text or "" for part in event.content.parts)
 
-    if final_text is None:
-        raise RuntimeError("Run ended with no final response text.")
-    return final_text
+async def resume_with_answer(
+    answer: str, pending: PendingClarification, *, user_id: str = "local", session_id: str
+) -> RunResult:
+    """Resumes a paused run (from a prior RunResult.pending) with the
+    user's answer to the clarifying question."""
+    runner = _get_runner()
+    content = types.Content(
+        parts=[
+            types.Part(
+                function_response=types.FunctionResponse(
+                    id=pending.call_id, name=pending.call_name, response={"result": answer}
+                )
+            )
+        ]
+    )
+    return await _drive(runner, user_id, session_id, content)

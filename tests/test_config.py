@@ -100,3 +100,63 @@ def test_context_roots_unknown_toml_key_raises(toml_project):
         raise AssertionError("expected ConfigError")
     except config.ConfigError as exc:
         assert "bogus_key" in str(exc)
+
+
+def test_clarification_mode_defaults_to_auto(toml_project):
+    settings = config.load_settings(project_root=toml_project())
+    assert settings.clarification_mode == "auto"
+    assert settings.clarification_mode == config.DEFAULT_CLARIFICATION_MODE
+
+
+def test_clarification_mode_env_var_overrides_everything(monkeypatch, toml_project, tmp_path):
+    monkeypatch.setenv("VP_CLARIFICATION_MODE", "off")
+    scope = tmp_path / "proj"
+    scope.mkdir()
+    (scope / "voice_prompter.toml").write_text('[clarification]\nmode = "always"\n')
+    settings = config.load_settings(project_root=toml_project(), scope_root=scope)
+    assert settings.clarification_mode == "off"
+
+
+def test_clarification_mode_invalid_env_var_raises(monkeypatch, toml_project):
+    monkeypatch.setenv("VP_CLARIFICATION_MODE", "sometimes")
+    try:
+        config.load_settings(project_root=toml_project())
+        raise AssertionError("expected ConfigError")
+    except config.ConfigError as exc:
+        assert "sometimes" in str(exc)
+
+
+def test_clarification_mode_per_project_override_wins_over_global(tmp_path):
+    project_root = tmp_path / "voice_prompter"
+    project_root.mkdir()
+    (project_root / "pyproject.toml").write_text('[project]\nname = "tmp"\n')
+    (project_root / "voice_prompter.toml").write_text('[clarification]\nmode = "auto"\n')
+
+    scope = tmp_path / "target_project"
+    scope.mkdir()
+    (scope / "voice_prompter.toml").write_text('[clarification]\nmode = "off"\n')
+
+    settings = config.load_settings(project_root=project_root, scope_root=scope)
+    assert settings.clarification_mode == "off"
+
+
+def test_clarification_mode_falls_back_to_global_toml(tmp_path):
+    project_root = tmp_path / "voice_prompter"
+    project_root.mkdir()
+    (project_root / "pyproject.toml").write_text('[project]\nname = "tmp"\n')
+    (project_root / "voice_prompter.toml").write_text('[clarification]\nmode = "always"\n')
+
+    scope = tmp_path / "target_project"
+    scope.mkdir()  # no voice_prompter.toml of its own
+
+    settings = config.load_settings(project_root=project_root, scope_root=scope)
+    assert settings.clarification_mode == "always"
+
+
+def test_clarification_mode_unknown_toml_key_raises(toml_project):
+    root = toml_project("[clarification]\nbogus_key = true\n")
+    try:
+        config.load_settings(project_root=root)
+        raise AssertionError("expected ConfigError")
+    except config.ConfigError as exc:
+        assert "bogus_key" in str(exc)

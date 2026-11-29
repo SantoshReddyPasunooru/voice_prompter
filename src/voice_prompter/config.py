@@ -27,8 +27,11 @@ _KNOWN_INTEGRATIONS = frozenset(
 )
 
 _KNOWN_CONTEXT_KEYS = frozenset({"extra_roots"})
+_KNOWN_CLARIFICATION_KEYS = frozenset({"mode"})
 
 DEFAULT_MODEL = "gemini-3.1-flash-lite"
+VALID_CLARIFICATION_MODES = frozenset({"off", "auto", "always"})
+DEFAULT_CLARIFICATION_MODE = "auto"
 
 
 class ConfigError(Exception):
@@ -56,6 +59,7 @@ class Settings:
     integrations: dict[str, bool] = field(default_factory=dict)
     project_root: Path = _PROJECT_ROOT
     context_roots: tuple[str, ...] = field(default_factory=tuple)
+    clarification_mode: str = DEFAULT_CLARIFICATION_MODE
 
 
 def _load_integrations(project_root: Path) -> dict[str, bool]:
@@ -96,6 +100,50 @@ def _load_context_roots(project_root: Path, scope_root: Path) -> tuple[str, ...]
     return (str(scope_root), *extra)
 
 
+def _load_clarification_mode(project_root: Path, scope_root: Path) -> str:
+    """VP_CLARIFICATION_MODE env var > "[clarification] mode" in the target
+    project's own voice_prompter.toml (per-project override, checked
+    first) > the same key in voice_prompter's own voice_prompter.toml
+    (global default) > DEFAULT_CLARIFICATION_MODE."""
+    env_value = os.environ.get("VP_CLARIFICATION_MODE")
+    if env_value:
+        if env_value not in VALID_CLARIFICATION_MODES:
+            raise ConfigError(
+                f"Invalid VP_CLARIFICATION_MODE={env_value!r}; "
+                f"choose one of {sorted(VALID_CLARIFICATION_MODES)}"
+            )
+        return env_value
+
+    seen_roots: list[Path] = []
+    for candidate_root in (scope_root, project_root):
+        if candidate_root in seen_roots:
+            continue
+        seen_roots.append(candidate_root)
+        toml_path = candidate_root / "voice_prompter.toml"
+        if not toml_path.is_file():
+            continue
+        data = tomllib.loads(toml_path.read_text())
+        raw = data.get("clarification", {})
+        if not raw:
+            continue
+        unknown = set(raw) - _KNOWN_CLARIFICATION_KEYS
+        if unknown:
+            raise ConfigError(
+                f"Unknown clarification key(s) in {toml_path}: {', '.join(sorted(unknown))}"
+            )
+        mode = raw.get("mode")
+        if mode is None:
+            continue
+        if mode not in VALID_CLARIFICATION_MODES:
+            raise ConfigError(
+                f"Invalid clarification mode {mode!r} in {toml_path}; "
+                f"choose one of {sorted(VALID_CLARIFICATION_MODES)}"
+            )
+        return mode
+
+    return DEFAULT_CLARIFICATION_MODE
+
+
 def load_settings(project_root: Path | None = None, scope_root: Path | None = None) -> Settings:
     """`project_root` is where voice_prompter itself lives (for .env,
     voice_prompter.toml). `scope_root` is the project context_gatherer
@@ -110,6 +158,7 @@ def load_settings(project_root: Path | None = None, scope_root: Path | None = No
         integrations=_load_integrations(root),
         project_root=root,
         context_roots=_load_context_roots(root, scope),
+        clarification_mode=_load_clarification_mode(root, scope),
     )
 
 

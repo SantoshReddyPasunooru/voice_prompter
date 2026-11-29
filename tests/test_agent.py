@@ -29,12 +29,17 @@ def test_plugins_is_a_list():
     assert isinstance(agent.app.plugins, list)
 
 
-def test_root_agent_is_the_context_gatherer_reprompter_pipeline():
+def test_root_agent_is_the_full_pipeline_with_clarifier_by_default():
     from voice_prompter import agent
 
-    assert [a.name for a in agent.root_agent.sub_agents] == ["context_gatherer", "reprompter"]
+    assert [a.name for a in agent.root_agent.sub_agents] == [
+        "context_gatherer",
+        "clarifier",
+        "reprompter",
+    ]
     assert agent.context_gatherer is agent.root_agent.sub_agents[0]
-    assert agent.reprompter is agent.root_agent.sub_agents[1]
+    assert agent.clarifier is agent.root_agent.sub_agents[1]
+    assert agent.reprompter is agent.root_agent.sub_agents[2]
 
 
 def test_events_compaction_config_is_set():

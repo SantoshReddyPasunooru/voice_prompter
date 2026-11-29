@@ -66,14 +66,37 @@ def _message_with_root(text: str, root: str) -> str:
     return f"My project is at {root}. {text}"
 
 
+MAX_CLARIFICATION_ROUNDS = 3  # safety cap; the clarifier's own instruction caps itself at 2
+
+
+def _ask_keyboard(question: str) -> str:
+    print(f"\n{question}\n")
+    try:
+        return input("Your answer (Enter to use the defaults): ").strip() or "use the defaults"
+    except EOFError:
+        # No interactive stdin available (e.g. piped/non-interactive use) --
+        # degrade the same way an empty Enter would, rather than crash.
+        return "use the defaults"
+
+
 async def _text_mode(text: str, args: argparse.Namespace) -> None:
     from voice_prompter.config import load_settings
-    from voice_prompter.runner import run_text
+    from voice_prompter.runner import resume_with_answer, run_text
 
     root = args.root or load_settings().context_roots[0]
     session_id = args.session or str(uuid.uuid4())
-    final_prompt = await run_text(_message_with_root(text, root), session_id=session_id)
-    _deliver(final_prompt, args)
+    result = await run_text(_message_with_root(text, root), session_id=session_id)
+
+    rounds = 0
+    while result.pending is not None:
+        rounds += 1
+        if rounds > MAX_CLARIFICATION_ROUNDS:
+            print("Error: too many clarification rounds; giving up.", file=sys.stderr)
+            sys.exit(1)
+        answer = _ask_keyboard(result.pending.question)
+        result = await resume_with_answer(answer, result.pending, session_id=session_id)
+
+    _deliver(result.final_text, args)
     print(f"(session: {session_id} — reuse with --session {session_id} for a follow-up)")
 
 
@@ -82,7 +105,7 @@ async def _voice_mode(args: argparse.Namespace) -> None:
     from voice_prompter.audio.hotkey import PushToTalkListener, parse_hotkey
     from voice_prompter.audio.recorder import AudioRecorder, MicrophoneError
     from voice_prompter.config import load_settings
-    from voice_prompter.runner import run_text
+    from voice_prompter.runner import PendingClarification, resume_with_answer, run_text
     from voice_prompter.speech.live_transcriber import LiveTranscriber, TranscriptionError
     from voice_prompter.speech.vocabulary import extract_vocabulary
     from voice_prompter.tools.safety import AllowList
@@ -138,6 +161,14 @@ async def _voice_mode(args: argparse.Namespace) -> None:
     listener = PushToTalkListener(hotkey, on_press, on_release)
     listener.start()
 
+    # When set, the next spoken turn answers this clarifying question
+    # (via resume_with_answer) instead of starting a new request (via
+    # run_text) — this reuses the exact same hold-hotkey-and-speak
+    # mechanism for both, rather than racing a second input source
+    # against the hotkey listener's own thread.
+    pending: PendingClarification | None = None
+    clarification_rounds = 0
+
     try:
         async for event in transcriber.events():
             if not event.is_final:
@@ -146,15 +177,34 @@ async def _voice_mode(args: argparse.Namespace) -> None:
 
             print(f"\nTranscript: {event.text}")
             try:
-                message = _message_with_root(event.text, context_roots[0])
-                final_prompt = await run_text(message, session_id=session_id)
+                if pending is not None:
+                    result = await resume_with_answer(event.text, pending, session_id=session_id)
+                else:
+                    message = _message_with_root(event.text, context_roots[0])
+                    result = await run_text(message, session_id=session_id)
             except (ConfigError, MicrophoneError) as exc:
                 print(f"Error: {exc}", file=sys.stderr)
+                pending = None
                 continue
             except Exception as exc:  # noqa: BLE001
                 print(f"Error running the pipeline: {exc}", file=sys.stderr)
+                pending = None
                 continue
-            _deliver(final_prompt, args)
+
+            if result.pending is not None:
+                clarification_rounds += 1
+                if clarification_rounds > MAX_CLARIFICATION_ROUNDS:
+                    print("Error: too many clarification rounds; giving up.", file=sys.stderr)
+                    pending = None
+                    continue
+                pending = result.pending
+                print(f"\n{pending.question}\n")
+                print(f"Hold {args.hotkey_name} to answer by voice, or Ctrl+C to quit.")
+                continue
+
+            pending = None
+            clarification_rounds = 0
+            _deliver(result.final_text, args)
             print(f"\nHold {args.hotkey_name} again for a follow-up, or Ctrl+C to quit.")
     except KeyboardInterrupt:
         print("\nBye.")

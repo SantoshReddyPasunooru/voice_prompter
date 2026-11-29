@@ -44,6 +44,17 @@ request implies context you don't have (e.g. "fix the bug in my auth \
 service" with no matching file found above), note the missing information \
 under Open Questions or Assumptions instead of inventing specifics.
 
+## Clarifications already asked
+
+{clarifications?}
+
+If the section above is non-empty and isn't exactly "No clarification \
+needed.", a separate agent already asked the user about anything \
+important that was ambiguous — treat those answers as settled facts, not \
+assumptions, and incorporate them directly. If it's empty or says "No \
+clarification needed.", nothing was asked; make reasonable assumptions \
+and label them as such, as usual.
+
 ## Output format
 
 Produce the improved prompt as Markdown with exactly these sections, in \

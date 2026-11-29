@@ -26,13 +26,18 @@ def stubbed_runner(monkeypatch, tmp_path):
 
     from voice_prompter import agent, runner
 
-    # root_agent is now the context_gatherer -> reprompter pipeline (Phase
-    # 5); both sub-agents need stubbing so no real network call happens.
-    # monkeypatch.setattr (not plain assignment) so this is restored after
-    # the test — these are the same shared singletons live tests use, and
-    # a leaked stub would make a "live" test silently pass against fake
-    # data instead of ever hitting the real API.
+    # root_agent is now the context_gatherer -> clarifier -> reprompter
+    # pipeline (Phases 5-6); every sub-agent needs stubbing so no real
+    # network call happens. monkeypatch.setattr (not plain assignment) so
+    # this is restored after the test — these are the same shared
+    # singletons live tests use, and a leaked stub would make a "live"
+    # test silently pass against fake data instead of ever hitting the
+    # real API. None of these stub calls make a tool call (request_input
+    # included), so the pipeline always finishes with a final reply —
+    # these tests never exercise the pending-clarification path.
     monkeypatch.setattr(agent.context_gatherer, "model", StubLlm(model="stub"))
+    if agent.clarifier is not None:
+        monkeypatch.setattr(agent.clarifier, "model", StubLlm(model="stub"))
     monkeypatch.setattr(agent.reprompter, "model", StubLlm(model="stub"))
     # Use a throwaway session DB so tests never write into the real
     # project's .adk/session.db.
@@ -43,8 +48,9 @@ def stubbed_runner(monkeypatch, tmp_path):
 
 
 async def test_run_text_returns_stub_reply(stubbed_runner):
-    reply = await stubbed_runner.run_text("hello")
-    assert reply == "stub reply"
+    result = await stubbed_runner.run_text("hello")
+    assert result.pending is None
+    assert result.final_text == "stub reply"
 
 
 async def test_run_text_reuses_session_history(stubbed_runner):
@@ -78,4 +84,6 @@ def test_stub_model_was_actually_restored():
     from voice_prompter import agent
 
     assert not isinstance(agent.context_gatherer.model, StubLlm)
+    if agent.clarifier is not None:
+        assert not isinstance(agent.clarifier.model, StubLlm)
     assert not isinstance(agent.reprompter.model, StubLlm)

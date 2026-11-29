@@ -7,7 +7,7 @@ from google.adk.apps._configs import EventsCompactionConfig
 from google.adk.apps.llm_event_summarizer import LlmEventSummarizer
 from google.adk.plugins import ReflectAndRetryToolPlugin
 
-from voice_prompter.agents.pipeline import build_pipeline, get_sub_agent
+from voice_prompter.agents.pipeline import build_pipeline, find_sub_agent, get_sub_agent
 from voice_prompter.agents.reprompter import DEFAULT_MODE
 from voice_prompter.config import load_settings, resolve_llm
 from voice_prompter.plugins import ScopedAtrGuardrailPlugin
@@ -16,9 +16,17 @@ from voice_prompter.tools.safety import AllowList
 _settings = load_settings()
 _allow_list = AllowList.from_paths(list(_settings.context_roots))
 
-root_agent = build_pipeline(_settings.model, _allow_list, mode=DEFAULT_MODE)
+root_agent = build_pipeline(
+    _settings.model,
+    _allow_list,
+    mode=DEFAULT_MODE,
+    clarification_mode=_settings.clarification_mode,
+)
 context_gatherer = get_sub_agent(root_agent, "context_gatherer")
 reprompter = get_sub_agent(root_agent, "reprompter")
+# None when clarification_mode == "off" — find_sub_agent (not get_sub_agent)
+# is used deliberately since its absence is expected, not an error.
+clarifier = find_sub_agent(root_agent, "clarifier")
 
 app = App(
     name="voice_prompter",
