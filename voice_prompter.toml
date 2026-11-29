@@ -12,3 +12,8 @@ atlassian = false
 asana = false
 google_search = false
 google_developer_knowledge = false
+
+# Context gathering (Phase 2) always allows the current project. Add more
+# folders the context_gatherer may read from, e.g.:
+# [context]
+# extra_roots = ["~/projects", "~/notes"]

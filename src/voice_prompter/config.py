@@ -24,6 +24,8 @@ _KNOWN_INTEGRATIONS = frozenset(
     }
 )
 
+_KNOWN_CONTEXT_KEYS = frozenset({"extra_roots"})
+
 DEFAULT_MODEL = "gemini-3.1-flash-lite"
 
 
@@ -51,6 +53,7 @@ class Settings:
     log_level: str
     integrations: dict[str, bool] = field(default_factory=dict)
     project_root: Path = _PROJECT_ROOT
+    context_roots: tuple[str, ...] = field(default_factory=tuple)
 
 
 def _load_integrations(project_root: Path) -> dict[str, bool]:
@@ -72,6 +75,23 @@ def _load_integrations(project_root: Path) -> dict[str, bool]:
     return integrations
 
 
+def _load_context_roots(project_root: Path) -> tuple[str, ...]:
+    """Always includes `project_root`; `[context] extra_roots` in
+    voice_prompter.toml adds more (e.g. "~/projects", "~/notes")."""
+    toml_path = project_root / "voice_prompter.toml"
+    extra: list[str] = []
+    if toml_path.is_file():
+        data = tomllib.loads(toml_path.read_text())
+        raw = data.get("context", {})
+        unknown = set(raw) - _KNOWN_CONTEXT_KEYS
+        if unknown:
+            raise ConfigError(
+                f"Unknown context key(s) in voice_prompter.toml: {', '.join(sorted(unknown))}"
+            )
+        extra = list(raw.get("extra_roots", []))
+    return (str(project_root), *extra)
+
+
 def load_settings(project_root: Path | None = None) -> Settings:
     root = project_root or _PROJECT_ROOT
     return Settings(
@@ -79,6 +99,7 @@ def load_settings(project_root: Path | None = None) -> Settings:
         log_level=os.environ.get("VP_LOG_LEVEL", "WARNING"),
         integrations=_load_integrations(root),
         project_root=root,
+        context_roots=_load_context_roots(root),
     )
 
 

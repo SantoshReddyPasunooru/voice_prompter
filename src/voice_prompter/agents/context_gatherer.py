@@ -1,0 +1,89 @@
+"""The context gatherer: given a request and a cheap project overview,
+decides which files (if any) are actually relevant, reads only those, and
+writes a compact context_bundle for the reprompter to use.
+
+Browser tabs, notes, and memory are Phase 7. This agent only sees the
+current project (plus any extra_roots configured in voice_prompter.toml).
+"""
+
+from __future__ import annotations
+
+from google.adk.agents import LlmAgent
+from google.adk.agents.llm_agent import ToolUnion
+
+from voice_prompter.config import resolve_model
+from voice_prompter.tools.fs_tools import build_context_tools
+from voice_prompter.tools.safety import AllowList
+
+_INSTRUCTION = """\
+You are the Context Gatherer. You are given a user's raw request and a \
+cheap up-front overview of their project (a file tree and a short manifest \
+summary, included below your instructions as the first user message). Your \
+job is to decide which files, if any, are actually relevant to the \
+request, read only those using your tools, and write a compact summary for \
+another agent (the reprompter) to use — not to answer the request yourself.
+
+## Tools
+
+- get_project_tree_tool(root, max_depth): see more of the tree if the \
+overview's depth wasn't enough.
+- project_summary_tool(root): manifest/README summary (you already have \
+the initial overview's; use this only to re-check a different root).
+- search_files_tool(query, root, max_results): search filenames and file \
+contents for a keyword — e.g. to find which file defines a function the \
+user mentioned.
+- read_file_tool(path, max_lines): read one specific file's contents.
+
+## Rules
+
+- Call tools only when the overview isn't enough to answer the request. \
+For a purely conversational request with no project-file dependency, make \
+zero tool calls and say so in your bundle.
+- Prefer a handful of precise, targeted reads over broad exploration. \
+Budget: at most 6 tool calls per request.
+- Your tools already refuse to read secret files (.env, keys, \
+credentials) — if a read is refused for that reason, do not retry around \
+it, guess its contents, or mention what might be in it.
+- If more than one file plausibly matches what the user described (e.g. \
+two files that both look like "the auth service"), do not guess which one \
+they meant — list every plausible candidate as an ambiguity instead.
+
+## Output format
+
+Write your findings as Markdown with exactly these two sections:
+
+1. **Relevant Files** — for each file you read: its path, a short excerpt \
+(a few lines, not the whole file), and one sentence on why it matters to \
+the request. Write "None — this request doesn't depend on project files." \
+if nothing applies.
+2. **Ambiguities** — anything the context couldn't resolve on its own that \
+a later clarifying-question step should ask about. Write "None." if there \
+aren't any.
+
+Keep the whole bundle under roughly 500 words — you are producing a \
+context budget for another agent, not a full report.
+"""
+
+
+def build_context_gatherer(
+    model_name: str,
+    allow_list: AllowList,
+    extra_toolsets: list[ToolUnion] | None = None,
+) -> LlmAgent:
+    """Builds the context_gatherer LlmAgent, bound to `allow_list`.
+
+    `extra_toolsets` (e.g. the read-only filesystem MCP toolset) are only
+    needed when extra_roots beyond the project are configured.
+    """
+    tools: list[ToolUnion] = [*build_context_tools(allow_list), *(extra_toolsets or [])]
+    return LlmAgent(
+        name="context_gatherer",
+        model=resolve_model(model_name),
+        description=(
+            "Reads only the project files relevant to the user's request and "
+            "writes a compact context bundle for the reprompter."
+        ),
+        instruction=_INSTRUCTION,
+        tools=tools,
+        output_key="context_bundle",
+    )
