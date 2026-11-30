@@ -35,12 +35,21 @@ canvas {
 
 #hint {
   position: fixed;
-  bottom: 20px;
+  bottom: 24px;
   left: 50%;
   transform: translateX(-50%);
-  color: rgba(150, 190, 210, 0.45);
+  max-width: 80%;
+  color: #8fe9ff;
+  text-transform: uppercase;
+  /* Same color/weight/glow as #state-label for a consistent look, but
+     much less letter-spacing -- 0.4em reads fine on one short word
+     ("IDLE") but turns a full sentence illegibly wide. */
+  letter-spacing: 0.08em;
   font-size: 11px;
-  letter-spacing: 0.05em;
+  font-weight: 600;
+  text-shadow: 0 0 10px rgba(80, 220, 255, 0.55);
+  text-align: center;
+  line-height: 1.6;
   pointer-events: none;
   user-select: none;
 }
