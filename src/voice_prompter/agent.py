@@ -27,13 +27,17 @@ root_agent = build_pipeline(
     notes_enabled=_settings.notes_enabled,
     github_enabled=_settings.integrations["github"],
     google_search_enabled=_settings.integrations["google_search"],
+    computer_use_enabled=_settings.integrations["computer_use"],
+    bash_tool_enabled=_settings.integrations["bash_tool"],
     memory_enabled=_settings.memory_enabled,
 )
 context_gatherer = get_sub_agent(root_agent, "context_gatherer")
 reprompter = get_sub_agent(root_agent, "reprompter")
-# None when clarification_mode == "off" — find_sub_agent (not get_sub_agent)
-# is used deliberately since its absence is expected, not an error.
+# None when clarification_mode == "off", or when neither computer_use nor
+# bash_tool is enabled — find_sub_agent (not get_sub_agent) is used
+# deliberately since their absence is expected, not an error.
 clarifier = find_sub_agent(root_agent, "clarifier")
+executor = find_sub_agent(root_agent, "executor")
 
 app = App(
     name="voice_prompter",

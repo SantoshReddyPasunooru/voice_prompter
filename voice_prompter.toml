@@ -12,6 +12,15 @@ atlassian = false
 asana = false
 google_search = true
 google_developer_knowledge = false
+# Action-taking (clicks, form fills), unlike every other integration here --
+# left off by default even once built; enabled 2026-11-30 at the user's
+# explicit request after live-verifying the confirmation gate and action
+# budget (see agents/executor.py).
+computer_use = true
+# Same reasoning as computer_use (action-taking, left off by default even
+# once built) -- enabled 2026-11-30 at the user's explicit request after
+# live-verifying execute_bash's confirmation gate (see tools/bash.py).
+bash_tool = true
 
 # Context gathering (Phase 2) always allows the current project. The
 # desktop app's backend has no project of its own -- Electron spawns it

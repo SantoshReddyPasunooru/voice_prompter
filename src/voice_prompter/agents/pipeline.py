@@ -29,12 +29,14 @@ from google.adk.agents import LlmAgent, SequentialAgent
 
 from voice_prompter.agents.clarifier import build_clarifier
 from voice_prompter.agents.context_gatherer import build_context_gatherer
+from voice_prompter.agents.executor import build_executor
 from voice_prompter.agents.reprompter import DEFAULT_MODE, build_reprompter
 from voice_prompter.config import (
     DEFAULT_BROWSER_DENY_LIST,
     DEFAULT_CLARIFICATION_MODE,
     DEFAULT_CLARIFIER_STYLE,
 )
+from voice_prompter.tools.bash import build_safe_bash_tools
 from voice_prompter.tools.browser_tabs import build_browser_tools
 from voice_prompter.tools.github import build_github_tools
 from voice_prompter.tools.notes import build_notes_tools
@@ -56,19 +58,22 @@ def build_pipeline(
     notes_enabled: bool = False,
     github_enabled: bool = False,
     google_search_enabled: bool = False,
+    computer_use_enabled: bool = False,
+    bash_tool_enabled: bool = False,
     memory_enabled: bool = False,
 ) -> SequentialAgent:
-    """Builds the context_gatherer -> [clarifier] -> reprompter pipeline.
+    """Builds the context_gatherer -> [clarifier] -> reprompter -> [executor]
+    pipeline.
 
     clarifier_style ("options", the CLI default, or "voice", Phase 14's) is
     orthogonal to clarification_mode -- mode decides whether to ask at all,
     style decides how the question is phrased once it's decided to ask.
 
     browser_enabled/notes_enabled/github_enabled/google_search_enabled gate
-    the opt-in context-source tools (tools/browser_tabs.py, tools/notes.py,
-    tools/github.py, tools/web_search.py); all default to False here so a
-    bare build_pipeline() call stays exactly the Phase 6 pipeline — real
-    defaults live in Settings, not here.
+    the opt-in, read-only context-source tools (tools/browser_tabs.py,
+    tools/notes.py, tools/github.py, tools/web_search.py); all default to
+    False here so a bare build_pipeline() call stays exactly the Phase 6
+    pipeline — real defaults live in Settings, not here.
 
     context_gatherer runs once, before any clarifying question, so if it
     didn't read something it needed, there's no way back to it — the same
@@ -77,11 +82,22 @@ def build_pipeline(
     question with "use the Chrome tab" or a URL; whichever agent is still
     running when that answer arrives can act on it directly instead of
     claiming it can't).
+
+    computer_use_enabled/bash_tool_enabled are different in kind, not just
+    another opt-in source: they add a 4th stage (agents/executor.py) that
+    can actually take real actions (click, type, submit; run a shell
+    command) via a real browser/shell, after the reprompter has written
+    the finished prompt. bash_tool_enabled's no-confirmation safe-read
+    tier (tools/bash.py's build_safe_bash_tools) is the one exception
+    given to the other three agents too, same as every other read-only
+    connector; its confirm-everything tier is executor-only, same as
+    computer_use.
     """
     browser_tools = build_browser_tools(browser_deny_list) if browser_enabled else None
     notes_tools = build_notes_tools() if notes_enabled else None
     github_tools = build_github_tools(allow_list) if github_enabled else None
     google_search_tools = build_google_search_tools() if google_search_enabled else None
+    bash_tools = build_safe_bash_tools(allow_list) if bash_tool_enabled else None
 
     context_gatherer = build_context_gatherer(
         model_name,
@@ -90,6 +106,7 @@ def build_pipeline(
         notes_tools=notes_tools,
         github_tools=github_tools,
         google_search_tools=google_search_tools,
+        bash_tools=bash_tools,
     )
     reprompter = build_reprompter(
         model_name,
@@ -99,6 +116,7 @@ def build_pipeline(
         notes_tools=notes_tools,
         github_tools=github_tools,
         google_search_tools=google_search_tools,
+        bash_tools=bash_tools,
     )
 
     sub_agents: list[LlmAgent] = [context_gatherer]
@@ -112,9 +130,18 @@ def build_pipeline(
                 notes_tools=notes_tools,
                 github_tools=github_tools,
                 google_search_tools=google_search_tools,
+                bash_tools=bash_tools,
             )
         )
     sub_agents.append(reprompter)
+    if computer_use_enabled or bash_tool_enabled:
+        sub_agents.append(
+            build_executor(
+                allow_list=allow_list,
+                computer_use_enabled=computer_use_enabled,
+                bash_tool_enabled=bash_tool_enabled,
+            )
+        )
 
     with warnings.catch_warnings():
         # Deliberate, documented choice (see module docstring) — not an

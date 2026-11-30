@@ -23,6 +23,16 @@ _KNOWN_INTEGRATIONS = frozenset(
         "asana",
         "google_search",
         "google_developer_knowledge",
+        # Not from the original Backlog scaffold -- added when the user asked
+        # to explore ADK's computer-use integration. Unlike every other
+        # integration here, this one takes real actions (clicks, form
+        # submissions) in a real browser, not just reads context -- left
+        # off by default even once built, not auto-enabled like the
+        # read-only connectors were.
+        "computer_use",
+        # Same reasoning as computer_use, for shell commands instead of a
+        # browser (tools/bash.py) -- off by default.
+        "bash_tool",
     }
 )
 

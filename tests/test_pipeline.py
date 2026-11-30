@@ -199,6 +199,85 @@ def test_google_search_tool_bypasses_the_multi_tools_limit(allow_list):
     assert search_tool.bypass_multi_tools_limit is True
 
 
+def test_computer_use_disabled_by_default_three_agents(allow_list):
+    pipeline = build_pipeline("gemini-3.1-flash-lite", allow_list)
+    assert [a.name for a in pipeline.sub_agents] == ["context_gatherer", "clarifier", "reprompter"]
+
+
+def test_computer_use_enabled_adds_executor_as_fourth_stage(allow_list):
+    pipeline = build_pipeline("gemini-3.1-flash-lite", allow_list, computer_use_enabled=True)
+    assert [a.name for a in pipeline.sub_agents] == [
+        "context_gatherer",
+        "clarifier",
+        "reprompter",
+        "executor",
+    ]
+
+
+def test_computer_use_enabled_does_not_touch_the_other_three_agents_tools(allow_list):
+    # computer_use is action-taking, not read-only like every other
+    # connector -- it must not be handed to context_gatherer/clarifier/
+    # reprompter the way browser/notes/github/google_search are.
+    without = build_pipeline("gemini-3.1-flash-lite", allow_list)
+    with_executor = build_pipeline("gemini-3.1-flash-lite", allow_list, computer_use_enabled=True)
+    for name in ("context_gatherer", "clarifier", "reprompter"):
+        assert len(get_sub_agent(with_executor, name).tools) == len(
+            get_sub_agent(without, name).tools
+        )
+
+
+def test_bash_tool_enabled_adds_executor_as_fourth_stage(allow_list):
+    # bash_tool alone (no computer_use) must still add the executor stage
+    # -- it's an "OR", not requiring both.
+    pipeline = build_pipeline("gemini-3.1-flash-lite", allow_list, bash_tool_enabled=True)
+    assert [a.name for a in pipeline.sub_agents] == [
+        "context_gatherer",
+        "clarifier",
+        "reprompter",
+        "executor",
+    ]
+
+
+def test_bash_tool_enabled_adds_the_safe_tool_to_context_gatherer(allow_list):
+    pipeline = build_pipeline("gemini-3.1-flash-lite", allow_list, bash_tool_enabled=True)
+    context_gatherer = get_sub_agent(pipeline, "context_gatherer")
+    assert len(context_gatherer.tools) == 4 + 1
+
+
+def test_bash_tool_enabled_gives_clarifier_the_safe_tool_too(allow_list):
+    pipeline = build_pipeline("gemini-3.1-flash-lite", allow_list, bash_tool_enabled=True)
+    clarifier = get_sub_agent(pipeline, "clarifier")
+    assert len(clarifier.tools) == 1 + 1  # request_input + run_safe_bash_tool
+
+
+def test_bash_tool_enabled_gives_reprompter_the_safe_tool_too(allow_list):
+    pipeline = build_pipeline("gemini-3.1-flash-lite", allow_list, bash_tool_enabled=True)
+    reprompter = get_sub_agent(pipeline, "reprompter")
+    assert len(reprompter.tools) == 1
+
+
+def test_bash_tool_enabled_executor_has_both_tiers(allow_list):
+    # request_input + run_safe_bash_tool + execute_bash, no computer_use
+    # toolset since computer_use_enabled defaults False here.
+    pipeline = build_pipeline("gemini-3.1-flash-lite", allow_list, bash_tool_enabled=True)
+    executor = get_sub_agent(pipeline, "executor")
+    assert len(executor.tools) == 3
+    tool_names = {getattr(t, "name", None) or getattr(t, "__name__", None) for t in executor.tools}
+    assert tool_names == {"adk_request_input", "run_safe_bash_tool", "execute_bash"}
+
+
+def test_computer_use_and_bash_tool_together_give_executor_everything(allow_list):
+    pipeline = build_pipeline(
+        "gemini-3.1-flash-lite",
+        allow_list,
+        computer_use_enabled=True,
+        bash_tool_enabled=True,
+    )
+    executor = get_sub_agent(pipeline, "executor")
+    # request_input + computer_use toolset + run_safe_bash_tool + execute_bash
+    assert len(executor.tools) == 4
+
+
 def test_context_gatherer_clarifier_reprompter_share_browser_and_notes_tools(allow_list):
     # Not just "same count" -- the exact same tool callables, so enabling
     # one of these never has to be wired into three places separately.

@@ -173,6 +173,7 @@ def build_clarifier(
     notes_tools: list[Callable] | None = None,
     github_tools: list[Callable] | None = None,
     google_search_tools: list[ToolUnion] | None = None,
+    bash_tools: list[Callable] | None = None,
 ) -> LlmAgent:
     """Builds the clarifier LlmAgent.
 
@@ -192,14 +193,15 @@ def build_clarifier(
     anything relevant from past sessions — this is how "don't ask what was
     already answered last time" works, with no extra tool call needed.
 
-    `browser_tools`/`notes_tools`/`github_tools`/`google_search_tools`:
-    context_gatherer runs once, before any clarifying question is asked,
-    so if it didn't read something it needed, there's no way back to it
-    — the clarifier is the one actually in conversation with the user, so
-    it also gets these tools as a recovery path (e.g. the user says "use
-    the Chrome tab" in answer to a question; the clarifier can act on
-    that immediately instead of saying it can't, which it otherwise
-    genuinely couldn't).
+    `browser_tools`/`notes_tools`/`github_tools`/`google_search_tools`/
+    `bash_tools`: context_gatherer runs once, before any clarifying
+    question is asked, so if it didn't read something it needed, there's
+    no way back to it — the clarifier is the one actually in conversation
+    with the user, so it also gets these tools as a recovery path (e.g.
+    the user says "use the Chrome tab" in answer to a question; the
+    clarifier can act on that immediately instead of saying it can't,
+    which it otherwise genuinely couldn't). bash_tools here is always the
+    no-confirmation, read-only-commands-only tier.
     """
     tools: list[ToolUnion] = [request_input]
     if memory_enabled:
@@ -208,6 +210,7 @@ def build_clarifier(
     tools.extend(notes_tools or [])
     tools.extend(github_tools or [])
     tools.extend(google_search_tools or [])
+    tools.extend(bash_tools or [])
     return LlmAgent(
         name="clarifier",
         model=resolve_model(model_name),

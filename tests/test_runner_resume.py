@@ -9,10 +9,16 @@ before any of this code was written).
 
 from __future__ import annotations
 
+import pytest
 from google.adk.events.event import Event
 from google.genai import types
 
-from voice_prompter.runner import PendingClarification, RunResult, _drive
+from voice_prompter.runner import (
+    PendingClarification,
+    RunResult,
+    _drive,
+    _parse_confirmation_answer,
+)
 
 
 class _FakeRunner:
@@ -20,8 +26,10 @@ class _FakeRunner:
         self._events = events
         self.memory_service = memory_service
         self.session_service = session_service
+        self.new_messages: list[types.Content] = []
 
-    async def run_async(self, **_kwargs):
+    async def run_async(self, *, new_message=None, **_kwargs):
+        self.new_messages.append(new_message)
         for event in self._events:
             yield event
 
@@ -68,6 +76,35 @@ def _pending_input_event(message: str, call_id: str = "call-1") -> Event:
     )
 
 
+def _pending_confirmation_event(hint: str, call_id: str = "call-1") -> Event:
+    # Shape live-verified against the real API: ADK's ComputerUseTool pauses
+    # on this call instead of request_input when the model itself tags a
+    # computer-use action with safety_decision: require_confirmation.
+    return Event(
+        author="executor",
+        content=types.Content(
+            role="model",
+            parts=[
+                types.Part(
+                    function_call=types.FunctionCall(
+                        name="adk_request_confirmation",
+                        args={
+                            "originalFunctionCall": {
+                                "id": "orig-1",
+                                "name": "click",
+                                "args": {"x": 1, "y": 2},
+                            },
+                            "toolConfirmation": {"hint": hint, "confirmed": False},
+                        },
+                        id=call_id,
+                    )
+                )
+            ],
+        ),
+        long_running_tool_ids={call_id},
+    )
+
+
 def _dummy_content() -> types.Content:
     return types.Content(role="user", parts=[types.Part.from_text(text="hi")])
 
@@ -103,6 +140,37 @@ async def test_drive_pending_takes_priority_even_with_trailing_final_text():
     assert result.final_text is None
 
 
+async def test_drive_returns_pending_when_request_confirmation_called():
+    runner = _FakeRunner(
+        [_pending_confirmation_event("this deletes the account", call_id="call-9")]
+    )
+    result = await _drive(runner, "u", "s", _dummy_content())
+    assert result.final_text is None
+    assert result.pending == PendingClarification(
+        call_id="call-9",
+        call_name="adk_request_confirmation",
+        question="this deletes the account Proceed? (yes/no)",
+    )
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        ("yes", True),
+        ("Yes", True),
+        ("  Y  ", True),
+        ("proceed", True),
+        ("confirmed", True),
+        ("no", False),
+        ("nope", False),
+        ("cancel that", False),
+        ("", False),
+    ],
+)
+def test_parse_confirmation_answer(answer, expected):
+    assert _parse_confirmation_answer(answer) is expected
+
+
 async def test_drive_raises_when_nothing_final_and_nothing_pending():
     runner = _FakeRunner([])
     try:
@@ -136,6 +204,42 @@ async def test_drive_does_not_add_to_memory_when_paused_for_clarification():
     result = await _drive(runner, "u", "s", _dummy_content())
     assert result.pending is not None
     assert memory_service.added_sessions == []
+
+
+async def test_resume_with_answer_sends_free_text_result_for_request_input(monkeypatch):
+    import voice_prompter.runner as runner_module
+
+    fake = _FakeRunner([_text_event("done")])
+    monkeypatch.setattr(runner_module, "_get_runner", lambda: fake)
+
+    pending = PendingClarification(call_id="c1", call_name="adk_request_input", question="q?")
+    await runner_module.resume_with_answer(
+        "use the Chrome tab", pending, user_id="u", session_id="s"
+    )
+
+    sent = fake.new_messages[0]
+    fr = sent.parts[0].function_response
+    assert fr.id == "c1"
+    assert fr.name == "adk_request_input"
+    assert fr.response == {"result": "use the Chrome tab"}
+
+
+async def test_resume_with_answer_sends_confirmed_bool_for_request_confirmation(monkeypatch):
+    import voice_prompter.runner as runner_module
+
+    fake = _FakeRunner([_text_event("done")])
+    monkeypatch.setattr(runner_module, "_get_runner", lambda: fake)
+
+    pending = PendingClarification(
+        call_id="c2", call_name="adk_request_confirmation", question="delete it? (yes/no)"
+    )
+    await runner_module.resume_with_answer("yes, go ahead", pending, user_id="u", session_id="s")
+
+    sent = fake.new_messages[0]
+    fr = sent.parts[0].function_response
+    assert fr.id == "c2"
+    assert fr.name == "adk_request_confirmation"
+    assert fr.response == {"confirmed": True}
 
 
 def test_run_result_dataclasses_are_frozen():

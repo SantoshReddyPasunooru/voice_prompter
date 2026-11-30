@@ -94,6 +94,14 @@ event, documentation for something external to this project. Don't use it \
 for anything answerable from the project itself.
 """
 
+_BASH_ADDENDUM = """
+- run_safe_bash_tool(command, root): runs a known-read-only shell command \
+(ls, cat, git status/log/diff, grep, find, pytest, ruff check, etc.) and \
+returns its output — e.g. to check test results or recent git history \
+instead of guessing. Refuses anything not on that safe list; don't retry \
+a refused command with a workaround.
+"""
+
 _RULES_AND_OUTPUT = """
 ## Rules
 
@@ -134,6 +142,7 @@ def build_instruction(
     notes_enabled: bool,
     github_enabled: bool,
     google_search_enabled: bool,
+    bash_enabled: bool = False,
 ) -> str:
     parts = [_BASE_INSTRUCTION]
     if browser_enabled:
@@ -144,6 +153,8 @@ def build_instruction(
         parts.append(_GITHUB_ADDENDUM)
     if google_search_enabled:
         parts.append(_GOOGLE_SEARCH_ADDENDUM)
+    if bash_enabled:
+        parts.append(_BASH_ADDENDUM)
     parts.append(_RULES_AND_OUTPUT)
     return "".join(parts)
 
@@ -157,17 +168,20 @@ def build_context_gatherer(
     notes_tools: list[Callable] | None = None,
     github_tools: list[Callable] | None = None,
     google_search_tools: list[ToolUnion] | None = None,
+    bash_tools: list[Callable] | None = None,
 ) -> LlmAgent:
     """Builds the context_gatherer LlmAgent, bound to `allow_list`.
 
     `extra_toolsets` (e.g. the read-only filesystem MCP toolset) are only
     needed when extra_roots beyond the project are configured.
-    `browser_tools`/`notes_tools`/`github_tools`/`google_search_tools` (see
-    tools/browser_tabs.py, tools/notes.py, tools/github.py,
-    tools/web_search.py) are only passed when those opt-in sources are
-    enabled — their presence also drives which instruction addenda get
-    included, so the model is never told about a tool it doesn't actually
-    have.
+    `browser_tools`/`notes_tools`/`github_tools`/`google_search_tools`/
+    `bash_tools` (see tools/browser_tabs.py, tools/notes.py, tools/github.py,
+    tools/web_search.py, tools/bash.py) are only passed when those opt-in
+    sources are enabled — their presence also drives which instruction
+    addenda get included, so the model is never told about a tool it
+    doesn't actually have. bash_tools here is always the no-confirmation,
+    read-only-commands-only tier (build_safe_bash_tools) — the
+    confirm-everything tier is executor-only.
     """
     tools: list[ToolUnion] = [
         *build_context_tools(allow_list),
@@ -175,6 +189,7 @@ def build_context_gatherer(
         *(notes_tools or []),
         *(github_tools or []),
         *(google_search_tools or []),
+        *(bash_tools or []),
         *(extra_toolsets or []),
     ]
     return LlmAgent(
@@ -182,15 +197,16 @@ def build_context_gatherer(
         model=resolve_model(model_name),
         description=(
             "Reads only the project files (and, if enabled, open browser tabs, "
-            "Apple Notes, GitHub issues/PRs, and live web search) relevant to "
-            "the user's request and writes a compact context bundle for the "
-            "reprompter."
+            "Apple Notes, GitHub issues/PRs, live web search, and safe "
+            "read-only shell commands) relevant to the user's request and "
+            "writes a compact context bundle for the reprompter."
         ),
         instruction=build_instruction(
             browser_enabled=bool(browser_tools),
             notes_enabled=bool(notes_tools),
             github_enabled=bool(github_tools),
             google_search_enabled=bool(google_search_tools),
+            bash_enabled=bool(bash_tools),
         ),
         tools=tools,
         output_key="context_bundle",

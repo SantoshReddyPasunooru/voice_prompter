@@ -39,6 +39,12 @@ def stubbed_runner(monkeypatch, tmp_path):
     if agent.clarifier is not None:
         monkeypatch.setattr(agent.clarifier, "model", StubLlm(model="stub"))
     monkeypatch.setattr(agent.reprompter, "model", StubLlm(model="stub"))
+    # None unless computer_use/bash_tool is enabled in this project's own
+    # voice_prompter.toml -- present in this repo's real config, so this
+    # must be stubbed too, or a "stubbed" run still makes a real API call
+    # once it reaches the executor stage.
+    if agent.executor is not None:
+        monkeypatch.setattr(agent.executor, "model", StubLlm(model="stub"))
     # Use a throwaway session DB so tests never write into the real
     # project's .adk/session.db.
     monkeypatch.setattr(runner, "DEFAULT_SESSION_DB_PATH", tmp_path / "test_session.db")
@@ -87,3 +93,5 @@ def test_stub_model_was_actually_restored():
     if agent.clarifier is not None:
         assert not isinstance(agent.clarifier.model, StubLlm)
     assert not isinstance(agent.reprompter.model, StubLlm)
+    if agent.executor is not None:
+        assert not isinstance(agent.executor.model, StubLlm)

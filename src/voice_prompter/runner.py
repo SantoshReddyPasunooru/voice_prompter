@@ -15,11 +15,24 @@ from google.adk.memory import SqliteMemoryService
 from google.adk.runners import Runner
 from google.adk.sessions.sqlite_session_service import SqliteSessionService
 
-# Private module, but this is the only place the request_input tool's
-# function-call name is defined — same situation as EventsCompactionConfig
-# in agent.py. Hardcoding the literal instead would silently drift out of
-# sync if ADK ever renames it; importing it fails loudly instead.
-from google.adk.utils._function_call_names import REQUEST_INPUT_FUNCTION_CALL_NAME
+# Private module, but this is the only place these tools' function-call
+# names are defined — same situation as EventsCompactionConfig in agent.py.
+# Hardcoding the literals instead would silently drift out of sync if ADK
+# ever renames them; importing them fails loudly instead.
+#
+# REQUEST_CONFIRMATION_FUNCTION_CALL_NAME is a second, distinct pause
+# mechanism from request_input, not a hypothetical -- live-verified to be
+# the one Gemini's own computer-use action schema actually reaches for:
+# the model tags a consequential action (e.g. a destructive form submit)
+# with `safety_decision: {decision: "require_confirmation"}` directly on
+# the action call itself, and ADK's ComputerUseTool intercepts it BEFORE
+# running, pausing on this call instead of request_input. Without handling
+# it here too, that pause would go undetected below (no pending match, no
+# final_text) and _drive would raise RuntimeError instead of surfacing it.
+from google.adk.utils._function_call_names import (
+    REQUEST_CONFIRMATION_FUNCTION_CALL_NAME,
+    REQUEST_INPUT_FUNCTION_CALL_NAME,
+)
 from google.genai import types
 
 from voice_prompter.agent import app
@@ -34,7 +47,14 @@ _checked_credentials = False
 
 @dataclass(frozen=True)
 class PendingClarification:
-    """A paused run waiting for the clarifier's question to be answered."""
+    """A paused run waiting for an answer -- either the clarifier's own
+    clarifying question (call_name == REQUEST_INPUT_FUNCTION_CALL_NAME), or
+    the executor's computer-use action schema requesting confirmation
+    before a consequential click/type/submit (call_name ==
+    REQUEST_CONFIRMATION_FUNCTION_CALL_NAME). `question` is phrased as a
+    yes/no prompt for the latter so cli.py/server.py's existing "question"
+    display/speech path renders it unmodified -- no separate confirmation
+    UI needed, matching the rest of this pipeline's existing surface."""
 
     call_id: str
     call_name: str
@@ -94,6 +114,13 @@ async def _drive(
                 pending = PendingClarification(
                     call_id=fc.id, call_name=fc.name, question=(fc.args or {}).get("message", "")
                 )
+            elif fc.name == REQUEST_CONFIRMATION_FUNCTION_CALL_NAME:
+                hint = (fc.args or {}).get("toolConfirmation", {}).get("hint", "")
+                pending = PendingClarification(
+                    call_id=fc.id,
+                    call_name=fc.name,
+                    question=f"{hint} Proceed? (yes/no)".strip(),
+                )
         if event.is_final_response() and event.content and event.content.parts:
             final_text = "".join(part.text or "" for part in event.content.parts)
 
@@ -131,17 +158,41 @@ async def run_text(
     return await _drive(runner, user_id, session.id, content)
 
 
+_AFFIRMATIVE_ANSWERS = frozenset(
+    {"yes", "y", "yeah", "yep", "sure", "ok", "okay", "confirm", "confirmed", "proceed", "approve"}
+)
+
+
+def _parse_confirmation_answer(answer: str) -> bool:
+    """Interprets a free-text answer as yes/no for a confirmation-type
+    pause -- the user's reply (typed or voice-transcribed) is still plain
+    text either way, same as a clarifying-question answer, so this is the
+    one place that turns it into the bool adk_request_confirmation's
+    response actually expects.
+
+    Checks only the first word ("yes, go ahead" / "yes please"), not the
+    whole string verbatim -- a real spoken "yes" rarely arrives alone."""
+    words = answer.strip().lower().split()
+    return bool(words) and words[0].strip(",.!") in _AFFIRMATIVE_ANSWERS
+
+
 async def resume_with_answer(
     answer: str, pending: PendingClarification, *, user_id: str = "local", session_id: str
 ) -> RunResult:
     """Resumes a paused run (from a prior RunResult.pending) with the
-    user's answer to the clarifying question."""
+    user's answer -- either to the clarifier's clarifying question, or to
+    the executor's pre-action confirmation prompt, depending on
+    pending.call_name (see PendingClarification)."""
     runner = _get_runner()
+    if pending.call_name == REQUEST_CONFIRMATION_FUNCTION_CALL_NAME:
+        response = {"confirmed": _parse_confirmation_answer(answer)}
+    else:
+        response = {"result": answer}
     content = types.Content(
         parts=[
             types.Part(
                 function_response=types.FunctionResponse(
-                    id=pending.call_id, name=pending.call_name, response={"result": answer}
+                    id=pending.call_id, name=pending.call_name, response=response
                 )
             )
         ]

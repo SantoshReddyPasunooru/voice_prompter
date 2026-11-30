@@ -191,6 +191,7 @@ def build_reprompter(
     notes_tools: list[Callable] | None = None,
     github_tools: list[Callable] | None = None,
     google_search_tools: list[ToolUnion] | None = None,
+    bash_tools: list[Callable] | None = None,
 ) -> LlmAgent:
     """Builds the reprompter LlmAgent for the given model and output mode.
 
@@ -199,17 +200,20 @@ def build_reprompter(
     this one is a deliberate choice: the reprompter only reaches for past
     context on an actual "like last time" style reference.
 
-    `browser_tools`/`notes_tools`/`github_tools`/`google_search_tools`: a
-    recovery path for when context_gatherer's single, earlier pass didn't
-    cover something the clarification conversation later revealed was
-    needed (see the "Browser tabs and notes" instruction section) — same
-    tools context_gatherer gets, just available here too.
+    `browser_tools`/`notes_tools`/`github_tools`/`google_search_tools`/
+    `bash_tools`: a recovery path for when context_gatherer's single,
+    earlier pass didn't cover something the clarification conversation
+    later revealed was needed (see the "Browser tabs and notes"
+    instruction section) — same tools context_gatherer gets, just
+    available here too. bash_tools here is always the no-confirmation,
+    read-only-commands-only tier.
     """
     tools: list[ToolUnion] = [load_memory] if memory_enabled else []
     tools.extend(browser_tools or [])
     tools.extend(notes_tools or [])
     tools.extend(github_tools or [])
     tools.extend(google_search_tools or [])
+    tools.extend(bash_tools or [])
     return LlmAgent(
         name="reprompter",
         model=resolve_model(model_name),
