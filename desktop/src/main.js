@@ -1,7 +1,10 @@
 import * as THREE from "three";
+import { connectToBackend } from "./backend.js";
 import { createParticleField, PARTICLE_COUNT } from "./particles.js";
 
 const stateLabel = document.getElementById("state-label");
+const caption = document.getElementById("caption");
+const devInput = document.getElementById("dev-request-input");
 
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(
@@ -54,15 +57,100 @@ function setState(state) {
 // global hotkey -- Phase 10's task list explicitly asks for all four states
 // to be demonstrable by hand-triggered events, not just idle/listening.
 const TEST_KEYS = { i: "idle", l: "listening", t: "thinking", s: "speaking" };
+
+// --- Backend connection (Phase 11/13) ---------------------------------
+//
+// session_id persists for the life of this window so a clarifying-question
+// round-trip and any "like last time" follow-up share the same session,
+// matching how the CLI's --session flag works.
+const sessionId = crypto.randomUUID();
+let awaitingAnswer = false;
+let backendConnected = false;
+
+const backend = connectToBackend({
+  onConnectionChange: (connected) => {
+    backendConnected = connected;
+    if (!connected) caption.textContent = "backend disconnected -- reconnecting...";
+    else if (caption.textContent === "backend disconnected -- reconnecting...") {
+      caption.textContent = "";
+    }
+  },
+  onEvent: (message) => {
+    switch (message.type) {
+      case "thinking":
+        setState("thinking");
+        caption.textContent = "";
+        break;
+      case "question":
+        setState("speaking");
+        caption.textContent = message.text;
+        awaitingAnswer = true;
+        break;
+      case "final_prompt":
+        setState("idle");
+        caption.textContent = message.text;
+        awaitingAnswer = false;
+        navigator.clipboard
+          .writeText(message.text)
+          .catch((err) => console.error("[backend] clipboard write failed:", err));
+        break;
+      case "error":
+        setState("idle");
+        caption.textContent = `Error: ${message.message}`;
+        awaitingAnswer = false;
+        break;
+      default:
+        console.warn("[backend] unknown event type:", message.type);
+    }
+  },
+});
+
+// --- Temporary dev text input -------------------------------------------
+//
+// Stand-in for real voice input until Phase 14's audio bridge exists -- not
+// part of the final voice-only design. Press R to open, type, Enter to
+// send as a request (or as an answer, if a question is currently pending),
+// Escape to cancel.
+function openDevInput() {
+  devInput.classList.add("visible");
+  devInput.value = "";
+  devInput.focus();
+}
+
+function closeDevInput() {
+  devInput.classList.remove("visible");
+  devInput.blur();
+}
+
+devInput.addEventListener("keydown", (event) => {
+  event.stopPropagation(); // don't let I/L/T/S/R fire while typing
+  if (event.key === "Enter") {
+    const text = devInput.value.trim();
+    if (text) {
+      if (awaitingAnswer) backend.sendAnswer(text, sessionId);
+      else backend.sendRequest(text, sessionId);
+    }
+    closeDevInput();
+  } else if (event.key === "Escape") {
+    closeDevInput();
+  }
+});
+
 window.addEventListener("keydown", (event) => {
+  if (document.activeElement === devInput) return;
+
+  if (event.key.toLowerCase() === "r") {
+    openDevInput();
+    return;
+  }
   const state = TEST_KEYS[event.key.toLowerCase()];
   if (state) setState(state);
 });
 
-// Real global push-to-talk: held -> listening, released -> idle. (Thinking
-// and speaking only make sense once a backend turn is actually running --
-// Phase 11/13 wire those transitions for real; for now they're reachable
-// only via the test keys above.)
+// Real global push-to-talk: currently still just flips idle/listening for
+// the particle visual (Phase 10). Wiring the hotkey to actually start/stop
+// a request is Phase 14's job, once there's real transcribed speech to send
+// instead of the dev text input above.
 window.voicePrompter?.onHotkey(({ state }) => {
   setState(state === "down" ? "listening" : "idle");
 });
@@ -93,7 +181,8 @@ function renderLoop() {
       ? (performance.memory.usedJSHeapSize / 1048576).toFixed(1)
       : "n/a";
     console.log(
-      `[perf] ${fps} fps @ ${PARTICLE_COUNT} particles, state=${currentState}, heap=${heapMB}MB`
+      `[perf] ${fps} fps @ ${PARTICLE_COUNT} particles, state=${currentState}, ` +
+        `backend=${backendConnected}, heap=${heapMB}MB`
     );
     frameCount = 0;
     fpsWindowStart = now;

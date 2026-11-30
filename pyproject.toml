@@ -12,10 +12,12 @@ dependencies = [
   "pynput>=1.8.2",
   "python-dotenv",
   "sounddevice>=0.5.6",
+  "websockets>=15.0",
 ]
 
 [project.scripts]
 voice-prompter = "voice_prompter.cli:main"
+voice-prompter-server = "voice_prompter.server:main"
 
 [dependency-groups]
 dev = [

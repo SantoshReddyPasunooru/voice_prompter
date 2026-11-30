@@ -1,0 +1,58 @@
+// WebSocket client for the local Python backend (server.py, Phase 13).
+// Plain browser WebSocket -- no IPC/preload bridging needed, since
+// WebSocket is a standard web API available directly in the renderer even
+// with contextIsolation/nodeIntegration locked down.
+//
+// Reconnects automatically: Electron's main process spawns the backend as
+// a child process, but its startup isn't synchronized with the renderer's
+// page load, so the first connection attempt(s) are expected to fail while
+// the Python process is still starting up.
+
+const BACKEND_URL = "ws://127.0.0.1:8765";
+const RECONNECT_DELAY_MS = 1000;
+
+export function connectToBackend({ onEvent, onConnectionChange }) {
+  let socket = null;
+  let closedByUs = false;
+
+  function connect() {
+    socket = new WebSocket(BACKEND_URL);
+
+    socket.addEventListener("open", () => onConnectionChange?.(true));
+
+    socket.addEventListener("message", (event) => {
+      try {
+        onEvent(JSON.parse(event.data));
+      } catch {
+        console.error("[backend] failed to parse message:", event.data);
+      }
+    });
+
+    socket.addEventListener("close", () => {
+      onConnectionChange?.(false);
+      if (!closedByUs) setTimeout(connect, RECONNECT_DELAY_MS);
+    });
+
+    socket.addEventListener("error", () => socket.close());
+  }
+
+  connect();
+
+  function send(message) {
+    if (socket?.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify(message));
+      return true;
+    }
+    console.warn("[backend] not connected, dropping message:", message);
+    return false;
+  }
+
+  return {
+    sendRequest: (text, sessionId) => send({ type: "request", text, session_id: sessionId }),
+    sendAnswer: (text, sessionId) => send({ type: "answer", text, session_id: sessionId }),
+    close: () => {
+      closedByUs = true;
+      socket?.close();
+    },
+  };
+}

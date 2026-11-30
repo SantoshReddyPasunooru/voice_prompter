@@ -3104,6 +3104,7 @@ dependencies = [
     { name = "pynput" },
     { name = "python-dotenv" },
     { name = "sounddevice" },
+    { name = "websockets" },
 ]
 
 [package.dev-dependencies]
@@ -3123,6 +3124,7 @@ requires-dist = [
     { name = "pynput", specifier = ">=1.8.2" },
     { name = "python-dotenv" },
     { name = "sounddevice", specifier = ">=0.5.6" },
+    { name = "websockets", specifier = ">=15.0" },
 ]
 
 [package.metadata.requires-dev]

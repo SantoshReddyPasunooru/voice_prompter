@@ -1,8 +1,11 @@
-// Electron main process. Phase 10: just enough to prove the shell, the
-// particle renderer, and a real global hold/release hotkey work together --
-// no backend connection yet (that's Phase 11/13).
+// Electron main process. Phase 10 built the shell, particle renderer, and
+// global hotkey. Phase 11/13 add the local Python backend connection: this
+// process spawns `voice-prompter-server` as a child process (the same repo,
+// one directory up) so `npm run dev` here starts the whole app, not just
+// the frontend half of it.
 
 const { app, BrowserWindow, globalShortcut } = require("electron");
+const { spawn } = require("node:child_process");
 const path = require("node:path");
 const util = require("node:util");
 
@@ -31,6 +34,34 @@ const HOTKEY_NAME = "RIGHT META";
 let mainWindow = null;
 let keyListener = null;
 let hotkeyIsDown = false;
+let backendProcess = null;
+
+const REPO_ROOT = path.join(__dirname, "..", "..");
+
+function startBackend() {
+  // `uv run` rather than invoking python directly -- matches how the
+  // backend is run everywhere else in this repo (tests, the CLI), so it
+  // picks up the same locked dependency environment and .env.
+  backendProcess = spawn("uv", ["run", "voice-prompter-server"], {
+    cwd: REPO_ROOT,
+  });
+
+  backendProcess.stdout.on("data", (data) => {
+    process.stdout.write(`[backend] ${data}`);
+  });
+  backendProcess.stderr.on("data", (data) => {
+    process.stderr.write(`[backend] ${data}`);
+  });
+  backendProcess.on("exit", (code) => {
+    console.log(`[backend] exited with code ${code}`);
+    backendProcess = null;
+  });
+}
+
+function stopBackend() {
+  backendProcess?.kill();
+  backendProcess = null;
+}
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -46,6 +77,13 @@ function createWindow() {
       preload: path.join(__dirname, "preload.cjs"),
       contextIsolation: true,
       nodeIntegration: false,
+      // Confirmed live: Chromium throttles requestAnimationFrame (and the
+      // particle field with it, down toward ~0fps) once this window loses
+      // focus or becomes occluded -- not just a quirk of scripted testing,
+      // a real problem for an ambient overlay that's supposed to keep
+      // animating while the user works in a different app. This is
+      // Electron's documented switch for exactly that behavior.
+      backgroundThrottling: false,
     },
   });
 
@@ -55,6 +93,21 @@ function createWindow() {
   // screenshot or the user eyeballing it.
   mainWindow.webContents.on("console-message", (event) => {
     console.log(`[renderer] ${event.message}`);
+  });
+
+  // Kept permanently, cheap and useful: these are what ruled out a real
+  // renderer crash/hang when the perf log went silent after the backend
+  // connected (root cause turned out to be background throttling -- see
+  // backgroundThrottling below -- but without these logs that would have
+  // looked identical to a genuine crash from the terminal).
+  mainWindow.webContents.on("render-process-gone", (_event, details) => {
+    console.error("[diag] render-process-gone:", details);
+  });
+  mainWindow.on("unresponsive", () => {
+    console.error("[diag] window became unresponsive");
+  });
+  mainWindow.on("responsive", () => {
+    console.error("[diag] window became responsive again");
   });
 
   // Tried and reverted: moving WebGL content in a transparent BrowserWindow
@@ -103,16 +156,19 @@ function startHotkeyListener() {
 }
 
 app.whenReady().then(() => {
+  startBackend();
   createWindow();
   startHotkeyListener();
 });
 
 app.on("window-all-closed", () => {
   keyListener?.kill();
+  stopBackend();
   if (process.platform !== "darwin") app.quit();
 });
 
 app.on("will-quit", () => {
   globalShortcut.unregisterAll();
   keyListener?.kill();
+  stopBackend();
 });

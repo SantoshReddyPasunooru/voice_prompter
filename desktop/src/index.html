@@ -7,7 +7,14 @@
   </head>
   <body>
     <div id="state-label">idle</div>
-    <div id="hint">hold Right ⌘ · press I / L / T / S to preview states</div>
+    <div id="caption"></div>
+    <!--
+      Temporary stand-in for real voice input until Phase 14's audio
+      bridge lands -- not part of the final design (which is voice-only,
+      no visible text boxes). Press R to open, type, Enter to send.
+    -->
+    <input id="dev-request-input" type="text" placeholder="type a request, Enter to send (dev only)" />
+    <div id="hint">hold Right ⌘ · press I / L / T / S to preview states · press R to type a request</div>
     <script type="module" src="./main.js"></script>
   </body>
 </html>
