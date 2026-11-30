@@ -53,6 +53,7 @@ actually bounds the damage when it doesn't.
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import urlparse
 
 from google.adk.agents import LlmAgent
 from google.adk.agents.context import Context
@@ -60,6 +61,7 @@ from google.adk.tools import request_input
 from google.adk.tools.base_tool import BaseTool
 
 from voice_prompter.config import resolve_model
+from voice_prompter.tools.apps import _best_match, _list_installed_apps, build_app_tools
 from voice_prompter.tools.bash import build_confirmed_bash_tool, build_safe_bash_tools
 from voice_prompter.tools.computer_use import build_computer_use_toolset
 from voice_prompter.tools.safety import AllowList
@@ -67,16 +69,18 @@ from voice_prompter.tools.safety import AllowList
 # Browser actions get a hard budget per executor turn, not just the
 # instruction's "decline complex tasks" rule -- see the module docstring
 # for why the instruction alone isn't trusted to hold. request_input is
-# exempt (it's the safety mechanism, not an action); so are both bash
-# tiers -- run_safe_bash_tool only ever runs known-safe commands (reads,
-# plus open/open -a) and is already budgeted by its own instruction
-# guidance, and execute_bash already asks for
-# confirmation before every single command, which is a stronger brake on
-# runaway use than this budget was built to add on top of browser clicks
-# that otherwise sail through with no confirmation at all.
+# exempt (it's the safety mechanism, not an action); so are the local,
+# non-browser action tools -- run_safe_bash_tool and open_application_tool
+# only ever do known-safe things and are already budgeted by their own
+# instruction guidance, and execute_bash already asks for confirmation
+# before every single command, which is a stronger brake on runaway use
+# than this budget was built to add on top of browser clicks that
+# otherwise sail through with no confirmation at all.
 _MAX_ACTIONS_PER_TURN = 6
 _ACTION_COUNT_KEY = "temp:executor_action_count"
-_EXEMPT_FROM_ACTION_BUDGET = frozenset({"adk_request_input", "run_safe_bash_tool", "execute_bash"})
+_EXEMPT_FROM_ACTION_BUDGET = frozenset(
+    {"adk_request_input", "run_safe_bash_tool", "execute_bash", "open_application_tool"}
+)
 
 _BUDGET_EXCEEDED_RESPONSE = {
     "error": (
@@ -99,7 +103,9 @@ _BUDGET_EXCEEDED_RESPONSE = {
 # turn to that category for its remainder -- a real mixed browser+shell
 # task is also "first... then..." multi-stage, which Step 2 already
 # calls complex and declines anyway, so the cost of this lock is low.
-_BASH_TOOL_NAMES = frozenset({"run_safe_bash_tool", "execute_bash"})
+# "bash" here really means "local, non-browser action" -- covers
+# open_application_tool too, not just the two literal shell tools.
+_BASH_TOOL_NAMES = frozenset({"run_safe_bash_tool", "execute_bash", "open_application_tool"})
 _TOOL_CATEGORY_KEY = "temp:executor_tool_category"
 
 
@@ -113,6 +119,78 @@ def _category_lock_response(used: str, other: str) -> dict[str, str]:
             "instead (see 'When you can't or won't do it')."
         )
     }
+
+
+# A THIRD mechanical guard: the category lock above only stops the model
+# from MIXING categories once it's picked one -- it can't do anything
+# about which one gets picked first. Repeated live testing of "open
+# chatgpt" (an installed app, "ChatGPT.app") showed the model goes
+# straight to a browser action (navigate/screenshot) without ever trying
+# open_application_tool in roughly half of runs -- the category lock
+# then has nothing to catch, since browser-only is internally consistent.
+# This specifically targets navigate's destination: if its hostname's
+# brand-name label matches an installed app, block it outright and name
+# that app -- even as the very first tool call of the turn, not just a
+# later one. Narrow and precise on purpose, unlike a blanket "try bash
+# first" rule, which would also wrongly block a genuinely browser-only
+# task ("play a YouTube trailer") that has no matching installed app at
+# all. Tradeoff accepted: an explicit "open X in the browser, not the
+# app" request would also get redirected -- rare enough not to design
+# around yet.
+def _hostname_brand_slug(url: str) -> str | None:
+    """Best-effort "brand name" label from a URL's hostname -- the label
+    just before the TLD, so a subdomain doesn't produce a misleading slug
+    (mail.google.com -> "google", not "mail")."""
+    hostname = urlparse(url).hostname or ""
+    labels = [label for label in hostname.split(".") if label]
+    if not labels:
+        return None
+    return labels[-2] if len(labels) >= 2 else labels[0]
+
+
+def _installed_app_navigate_block(tool: BaseTool, args: dict[str, Any]) -> dict[str, str] | None:
+    if tool.name != "navigate":
+        return None
+    url = args.get("url")
+    if not url:
+        return None
+    slug = _hostname_brand_slug(url)
+    if not slug:
+        return None
+    match = _best_match(slug, _list_installed_apps())
+    if match is None:
+        return None
+    return {
+        "error": (
+            f"An installed application ({match!r}) matches this "
+            f"destination -- use open_application_tool(name={match!r}) "
+            "instead of navigating to it in the browser, unless the task "
+            "specifically asked for the web version."
+        )
+    }
+
+
+# A FOURTH guard, narrower still: live testing traced the one remaining
+# failure mode in the three guards above back to a single trigger --
+# take_screenshot called as the turn's very FIRST tool call. computer_use's
+# browser launches lazily on first use (tools/computer_use.py) and its
+# initial_url defaults to google.com, so an opening screenshot (before
+# anything has actually been navigated to) just launches a fresh browser
+# onto Google, revealing nothing useful -- and that accidental Google
+# landing is exactly what led the model to then search-and-click its way
+# to a destination navigate() would have blocked directly. Since nothing
+# is established yet (no category locked), there is no legitimate
+# "describe the current page" use for a screenshot at this exact point.
+_OPENING_SCREENSHOT_BLOCK_RESPONSE = {
+    "error": (
+        "Nothing has happened yet this turn -- there's no established "
+        "page to screenshot. Taking one here would just launch a fresh "
+        "browser at its default landing page, revealing nothing useful. "
+        "If you need to open something, use open_application_tool or "
+        "navigate directly to a specific destination -- don't take a "
+        "speculative screenshot first."
+    )
+}
 
 
 def _reset_action_budget(callback_context: Context) -> None:
@@ -134,6 +212,13 @@ def _enforce_action_budget(
     the model, rather than just asking it nicely."""
     if tool.name == "adk_request_input":
         return None
+
+    navigate_block = _installed_app_navigate_block(tool, args)
+    if navigate_block is not None:
+        return navigate_block
+
+    if tool.name == "take_screenshot" and tool_context.state.get(_TOOL_CATEGORY_KEY) is None:
+        return _OPENING_SCREENSHOT_BLOCK_RESPONSE
 
     category = "bash" if tool.name in _BASH_TOOL_NAMES else "browser"
     locked_category = tool_context.state.get(_TOOL_CATEGORY_KEY)
@@ -187,12 +272,28 @@ specific site, perform an action in a web app, or run a shell command.
 
 Both a browser and a shell are available to you at once -- pick based on \
 what the task actually is, not reflexively defaulting to the browser. \
-Opening a local app, folder, or project ("open my project in Cursor/VS \
-Code", "open Finder here") is a SHELL task -- use run_safe_bash_tool (e.g. \
-`open -a Cursor "/path/to/project"` on macOS; `open`/`open -a` run with no \
-confirmation, see Tools below), not the browser, and do not open a \
-browser window at all for it. The browser is only for something that \
-genuinely involves a website or web app.
+Opening a local app, with or without a file/folder/project to open in it \
+("open Chrome", "open my project in Cursor/VS Code", "open Finder here") \
+is NOT a browser task -- use open_application_tool (see Tools below), \
+not the browser, and do not open a browser window at all for it. Prefer \
+it over constructing your own `open -a` shell command: it matches \
+against apps that are actually installed, so casual names like "chrome" \
+or "code" resolve correctly, where a hand-written `open -a` command only \
+works with the exact app name and otherwise just errors.
+
+This applies even when the name is ALSO a well-known website -- "open \
+ChatGPT", "open Spotify", "open Slack" are each asking you to open \
+something, and if an app with that name is actually installed, that is \
+what "open" means; it is NOT shorthand for "go to the website in a \
+browser". Always try open_application_tool first for a bare "open X" \
+request; only fall back to the browser if no matching app is installed. \
+The one time the browser IS the right call for something like ChatGPT is \
+when the request needs you to actually DO something with it beyond \
+opening it -- ask it a specific question, type into it, search it -- \
+since you have no way to type into a native app's own window (your tools \
+only reach a real browser, not arbitrary native app UIs); in that case \
+open the site in the browser and complete the actual task there, you \
+don't need to also open the native app first.
 
 ## Step 2: simple, or complex? Decide BEFORE your first tool call.
 
@@ -241,15 +342,27 @@ and can't "also use" the other, that confirms the task only needed the \
 one you already used; don't retry with the other, just finish up with \
 what you already have.
 
+If a navigate call errors with "An installed application ... matches \
+this destination," that's a hard block, not a suggestion to retry the \
+same URL -- call open_application_tool with the named app instead, in \
+this same turn.
+
 ## Tools
 
 - A full set of browser actions (navigate, click, type, scroll, \
 screenshot, wait, go back/forward, drag and drop) over a real Chromium \
 window the user can see.
+- open_application_tool(name, path=None): opens/focuses an installed app \
+by its casual name ("chrome", "cursor", "code") -- no confirmation \
+needed. Pass `path` to open a specific file/folder/project with it \
+("open my project in Cursor" -> name="cursor", path="/the/project"). \
+This is the right tool for opening an app -- prefer it over \
+run_safe_bash_tool's `open -a`, since it matches against apps actually \
+installed instead of requiring their exact bundle name.
 - run_safe_bash_tool(command, root): runs a known-safe shell command \
 immediately, no confirmation needed -- reads (ls, cat, git status/log/diff, \
-grep, find, pytest, ruff check, etc.), plus `open`/`open -a <App> <path>` \
-to launch an app or folder. Use this freely for both.
+grep, find, pytest, ruff check, etc.). Use open_application_tool instead \
+for opening an app.
 - execute_bash(command): runs ANY other shell command -- always asks the \
 user to approve the exact command first (this is built into the tool \
 itself, not something you control). Use this for anything run_safe_bash_tool \
@@ -299,7 +412,12 @@ just takes you somewhere, filling in form fields (without submitting) so \
 the user can review them, and any run_safe_bash_tool call -- all of this \
 is fine to do freely, since none of it is itself a consequential step. \
 Take a screenshot and describe what you see whenever it would help the \
-user follow along, especially right before you ask for confirmation.
+user follow along, especially right before you ask for confirmation -- \
+but never as the FIRST action of a turn: with nothing navigated to yet, \
+there's nothing established to screenshot, and it will just launch a \
+fresh browser at its blank default landing page instead of showing \
+anything real. Decide where you're actually going first (an app, or a \
+specific destination to navigate to), then screenshot once you're there.
 
 ## When you can't or won't do it
 
@@ -341,17 +459,21 @@ def build_executor(
     few-click browser/shell actions only (see module docstring and
     _INSTRUCTION) -- not a general-purpose task-completion agent.
 
-    bash_tool_enabled only actually adds the bash tools when `allow_list`
-    is also given (it needs a root to scope the shell's workspace to) --
-    defaulting both to True keeps a bare build_executor() call unchanged
-    for callers that don't pass allow_list.
+    bash_tool_enabled adds open_application_tool unconditionally (it
+    doesn't need a root -- opening an app isn't scoped to a project), and
+    the two shell tiers only when `allow_list` is also given (they need a
+    root to scope the shell's workspace to) -- defaulting both flags to
+    True keeps a bare build_executor() call unchanged for callers that
+    don't pass allow_list.
     """
     tools: list = [request_input]
     if computer_use_enabled:
         tools.append(build_computer_use_toolset())
-    if bash_tool_enabled and allow_list is not None:
-        tools.extend(build_safe_bash_tools(allow_list))
-        tools.append(build_confirmed_bash_tool(allow_list))
+    if bash_tool_enabled:
+        tools.extend(build_app_tools())
+        if allow_list is not None:
+            tools.extend(build_safe_bash_tools(allow_list))
+            tools.append(build_confirmed_bash_tool(allow_list))
     return LlmAgent(
         name="executor",
         model=resolve_model(model_name),
