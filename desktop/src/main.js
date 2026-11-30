@@ -186,8 +186,12 @@ const backend = connectToBackend({
         });
         break;
       case "final_prompt":
+        // Deliberately not shown on screen -- the prompt itself isn't
+        // something to read here, just a silent clipboard handoff. The
+        // spoken confirmation (message.audio, FINAL_PROMPT_CONFIRMATION
+        // in server.py) is the only feedback the user gets that it's done.
         clearResponseTimeout();
-        setCaption(message.text);
+        setCaption("");
         awaitingAnswer = false;
         continuousConversation = false;
         window.voicePrompter?.copyToClipboard(message.text);
