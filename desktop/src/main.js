@@ -54,6 +54,16 @@ function setState(state) {
   stateLabel.textContent = state;
 }
 
+// kind selects a color via CSS class (style.css) -- "warning" (yellow,
+// e.g. "backend disconnected") or "error" (red, e.g. a failed request),
+// defaulting to the normal caption color for everything else. Same font
+// in all three; only the color changes.
+function setCaption(text, kind = "normal") {
+  caption.textContent = text;
+  caption.classList.toggle("warning", kind === "warning");
+  caption.classList.toggle("error", kind === "error");
+}
+
 // Test keys for previewing all four states without any backend or the
 // global hotkey -- Phase 10's task list explicitly asks for all four states
 // to be demonstrable by hand-triggered events, not just idle/listening.
@@ -104,27 +114,25 @@ let sessionCancelled = false;
 const backend = connectToBackend({
   onConnectionChange: (connected) => {
     backendConnected = connected;
-    if (!connected) caption.textContent = "backend disconnected -- reconnecting...";
-    else if (caption.textContent === "backend disconnected -- reconnecting...") {
-      caption.textContent = "";
-    }
+    if (!connected) setCaption("backend disconnected -- reconnecting...", "warning");
+    else if (caption.classList.contains("warning")) setCaption("");
   },
   onEvent: (message) => {
     if (sessionCancelled) return;
     switch (message.type) {
       case "thinking":
         setState("thinking");
-        caption.textContent = "";
+        setCaption("");
         break;
       case "greeting":
         clearResponseTimeout();
-        caption.textContent = message.text;
+        setCaption(message.text);
         setState("speaking");
         playAudioBase64(message.audio, () => beginTurn({ silenceEnabled: true }));
         break;
       case "question":
         clearResponseTimeout();
-        caption.textContent = message.text;
+        setCaption(message.text);
         awaitingAnswer = true;
         setState("speaking");
         playAudioBase64(message.audio, () => {
@@ -134,7 +142,7 @@ const backend = connectToBackend({
         break;
       case "final_prompt":
         clearResponseTimeout();
-        caption.textContent = message.text;
+        setCaption(message.text);
         awaitingAnswer = false;
         continuousConversation = false;
         window.voicePrompter?.copyToClipboard(message.text);
@@ -144,7 +152,7 @@ const backend = connectToBackend({
       case "error":
         clearResponseTimeout();
         setState("idle");
-        caption.textContent = `Error: ${message.message}`;
+        setCaption(`Error: ${message.message}`, "error");
         awaitingAnswer = false;
         continuousConversation = false;
         break;
@@ -190,7 +198,7 @@ function cancelSession() {
   backend.sendCancel(sessionId);
   awaitingAnswer = false;
   continuousConversation = false;
-  caption.textContent = "";
+  setCaption("");
   setState("idle");
 }
 
@@ -198,7 +206,7 @@ async function beginTurn({ silenceEnabled }) {
   if (micCapturePromise) return; // already capturing -- don't double-start
   sessionCancelled = false;
   setState("listening");
-  caption.textContent = "";
+  setCaption("");
   micCapturePromise = startMicCapture(
     (chunk) => backend.sendAudioChunk(chunk, sessionId),
     silenceEnabled ? { onSilence: endTurn } : {}
@@ -207,7 +215,7 @@ async function beginTurn({ silenceEnabled }) {
     stopCaptureFn = await micCapturePromise;
   } catch (err) {
     console.error("[mic] failed to start capture:", err);
-    caption.textContent = err instanceof MicrophoneError ? err.message : "Microphone error.";
+    setCaption(err instanceof MicrophoneError ? err.message : "Microphone error.", "error");
     setState("idle");
     micCapturePromise = null;
     continuousConversation = false;
@@ -229,7 +237,7 @@ async function endTurn() {
   responseTimeoutId = setTimeout(() => {
     responseTimeoutId = null;
     if (currentState !== "thinking") return; // a real reply already arrived
-    caption.textContent = "(didn't catch anything -- try again)";
+    setCaption("(didn't catch anything -- try again)", "warning");
     continuousConversation = false;
     setState("idle");
   }, RESPONSE_TIMEOUT_MS);
@@ -252,7 +260,7 @@ window.voicePrompter?.onOpen(() => {
   sessionCancelled = false;
   continuousConversation = true;
   setState("speaking");
-  caption.textContent = "";
+  setCaption("");
   backend.sendGreet(sessionId);
 });
 

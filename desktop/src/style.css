@@ -38,7 +38,7 @@ canvas {
   bottom: 24px;
   left: 50%;
   transform: translateX(-50%);
-  max-width: 80%;
+  white-space: nowrap;
   color: #8fe9ff;
   text-transform: uppercase;
   /* Same color/weight/glow as #state-label for a consistent look, but
@@ -48,8 +48,6 @@ canvas {
   font-size: 11px;
   font-weight: 600;
   text-shadow: 0 0 10px rgba(80, 220, 255, 0.55);
-  text-align: center;
-  line-height: 1.6;
   pointer-events: none;
   user-select: none;
 }
@@ -68,5 +66,16 @@ canvas {
   pointer-events: none;
   user-select: none;
   white-space: pre-wrap;
+}
+
+/* Same font (size/weight/shadow/etc.) as the base #caption above -- only
+   color changes, so a warning or error reads as the same text treatment
+   the user already knows, just color-coded. */
+#caption.warning {
+  color: #ffd54a;
+}
+
+#caption.error {
+  color: #ff6b6b;
 }
 
