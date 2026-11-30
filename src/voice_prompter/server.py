@@ -1,15 +1,24 @@
 """Local WebSocket service exposing the ADK pipeline to the desktop app
-(Phase 13 core, roadmap_jarvis_ui.md), now with synthesized speech for
-clarifying questions and the final prompt (Phase 14). Audio *input* (mic
-streaming/transcription) is still deferred -- this only covers audio out;
-requests are still typed text until that lands.
+(Phase 13 core, roadmap_jarvis_ui.md), with synthesized speech for
+clarifying questions and the final prompt (Phase 14), and streamed mic
+audio in (this phase, the audio bridge) -- transcribed via the exact same
+LiveTranscriber the CLI's voice mode already uses (speech/live_transcriber.py),
+not a new engine. Text requests/answers remain supported too, for the test
+scripts and anything else that wants to talk to this service directly.
 
 Protocol: one WebSocket connection per client, newline-delimited JSON
 messages.
 
   client -> server:
-    {"type": "request", "text": str, "session_id": str}
-    {"type": "answer",  "text": str, "session_id": str}
+    {"type": "request",    "text": str, "session_id": str}
+    {"type": "answer",     "text": str, "session_id": str}
+    {"type": "audio_start", "session_id": str}
+    {"type": "audio_chunk", "audio": str, "session_id": str}
+    {"type": "audio_end",   "session_id": str}
+    (audio_* messages carry a push-to-talk turn's mic audio: base64-encoded
+    16kHz mono 16-bit PCM chunks, matching speech/live_transcriber.py's
+    AUDIO_MIME_TYPE exactly -- the client is expected to resample/encode to
+    that format itself, same as the CLI's own AudioRecorder does.)
 
   server -> client:
     {"type": "thinking"}
@@ -25,6 +34,14 @@ multi-section structured prompt aloud is a bad listening experience, and
 the roadmap's own Phase 11 "done when" criterion calls for exactly "a
 short spoken confirmation" here, not a full readout. The full prompt text
 still goes out in "text" for clipboard/caption display, just not spoken.
+
+A spoken turn (audio_start...audio_chunk*...audio_end) produces exactly
+the same "thinking"/"question"/"final_prompt"/"error" events as a typed
+"request"/"answer" -- transcription just supplies the text. Whether a
+final transcript is treated as an answer to a pending clarifying question
+or a fresh request depends only on whether one is currently pending, the
+same rule the CLI's own voice mode uses, since a spoken turn has no
+explicit "type" the way a typed message does.
 
 Localhost only, not exposed externally -- this is a local companion
 process for the desktop app on the same machine, not a multi-tenant API
@@ -42,7 +59,8 @@ import logging
 import websockets
 
 from voice_prompter.config import ConfigError, check_credentials, load_settings
-from voice_prompter.runner import PendingClarification, resume_with_answer, run_text
+from voice_prompter.runner import PendingClarification, RunResult, resume_with_answer, run_text
+from voice_prompter.speech.live_transcriber import LiveTranscriber, TranscriptionError
 from voice_prompter.tts import synthesize_speech
 
 logger = logging.getLogger(__name__)
@@ -64,6 +82,20 @@ FINAL_PROMPT_CONFIRMATION = "Done. I've put your prompt together and copied it t
 MAX_MESSAGE_SIZE = 20 * 1024 * 1024
 
 
+class _ConnectionState:
+    """State shared between the message loop (text requests/answers) and
+    the background transcription-draining task (spoken turns) for one
+    connection -- a plain mutable holder since both sides need to read and
+    write the same fields, not a copy each. `voice_session_id` is read by
+    the draining task on every final transcript, so it always reflects the
+    most recent "audio_start" rather than whatever was current when the
+    task was created."""
+
+    def __init__(self) -> None:
+        self.pending: PendingClarification | None = None
+        self.voice_session_id: str = "desktop"
+
+
 async def _synthesize_base64(text: str) -> str | None:
     """Speech synthesis is a blocking network call -- run it off the event
     loop so one client's TTS request can't stall every other connection.
@@ -77,56 +109,159 @@ async def _synthesize_base64(text: str) -> str | None:
     return base64.b64encode(audio_bytes).decode("ascii")
 
 
+async def _send_json(websocket, send_lock: asyncio.Lock, payload: dict) -> None:
+    # The message loop and the transcription-draining task can both want to
+    # send on the same connection at once (e.g. an error from one overlapping
+    # a question from the other) -- serialize so two concurrent sends can
+    # never interleave into a corrupted frame.
+    async with send_lock:
+        await websocket.send(json.dumps(payload))
+
+
+async def _run_pipeline_turn(
+    websocket,
+    send_lock: asyncio.Lock,
+    text: str,
+    session_id: str,
+    state: _ConnectionState,
+    *,
+    is_answer: bool,
+) -> None:
+    """Runs one turn of the pipeline (fresh request or answer to a pending
+    clarifying question) and reports the outcome -- shared by the typed
+    request/answer path and the spoken-turn path below, since once there's
+    text in hand, both follow the exact same logic."""
+    await _send_json(websocket, send_lock, {"type": "thinking"})
+
+    try:
+        if is_answer and state.pending is not None:
+            result: RunResult = await resume_with_answer(text, state.pending, session_id=session_id)
+        else:
+            result = await run_text(text, session_id=session_id)
+    except ConfigError as exc:
+        state.pending = None
+        await _send_json(websocket, send_lock, {"type": "error", "message": str(exc)})
+        return
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("Pipeline run failed")
+        state.pending = None
+        await _send_json(websocket, send_lock, {"type": "error", "message": str(exc)})
+        return
+
+    if result.pending is not None:
+        state.pending = result.pending
+        audio = await _synthesize_base64(result.pending.question)
+        payload = {"type": "question", "text": result.pending.question, "audio": audio}
+        await _send_json(websocket, send_lock, payload)
+    else:
+        state.pending = None
+        audio = await _synthesize_base64(FINAL_PROMPT_CONFIRMATION)
+        payload = {"type": "final_prompt", "text": result.final_text, "audio": audio}
+        await _send_json(websocket, send_lock, payload)
+
+
+async def _drain_transcription_events(
+    websocket,
+    send_lock: asyncio.Lock,
+    transcriber: LiveTranscriber,
+    state: _ConnectionState,
+) -> None:
+    """Runs for the life of the connection's transcriber, turning each final
+    transcript into a pipeline turn -- mirrors cli.py's own voice-mode loop
+    (`async for event in transcriber.events()`), just driven by WebSocket
+    audio_* messages instead of a local microphone callback."""
+    try:
+        async for event in transcriber.events():
+            if event.is_final and event.text:
+                await _run_pipeline_turn(
+                    websocket, send_lock, event.text, state.voice_session_id, state, is_answer=True
+                )
+    except TranscriptionError as exc:
+        await _send_json(websocket, send_lock, {"type": "error", "message": str(exc)})
+    except Exception:  # noqa: BLE001
+        logger.exception("Transcription event stream failed")
+
+
 async def _handle_connection(websocket) -> None:
-    pending: PendingClarification | None = None
+    state = _ConnectionState()
+    send_lock = asyncio.Lock()
+    transcriber: LiveTranscriber | None = None
+    drain_task: asyncio.Task | None = None
     logger.info("Client connected")
 
-    async for raw_message in websocket:
-        try:
-            message = json.loads(raw_message)
-        except json.JSONDecodeError:
-            await websocket.send(json.dumps({"type": "error", "message": "invalid JSON"}))
-            continue
+    try:
+        async for raw_message in websocket:
+            try:
+                message = json.loads(raw_message)
+            except json.JSONDecodeError:
+                await _send_json(websocket, send_lock, {"type": "error", "message": "invalid JSON"})
+                continue
 
-        message_type = message.get("type")
-        text = message.get("text", "")
-        session_id = message.get("session_id") or "desktop"
+            message_type = message.get("type")
+            session_id = message.get("session_id") or "desktop"
 
-        if message_type not in ("request", "answer"):
-            await websocket.send(
-                json.dumps({"type": "error", "message": f"unknown message type {message_type!r}"})
+            if message_type in ("request", "answer"):
+                await _run_pipeline_turn(
+                    websocket,
+                    send_lock,
+                    message.get("text", ""),
+                    session_id,
+                    state,
+                    is_answer=(message_type == "answer"),
+                )
+                continue
+
+            if message_type == "audio_start":
+                state.voice_session_id = session_id
+                if transcriber is None:
+                    try:
+                        transcriber = LiveTranscriber()
+                        await transcriber.open()
+                    except TranscriptionError as exc:
+                        await _send_json(
+                            websocket, send_lock, {"type": "error", "message": str(exc)}
+                        )
+                        transcriber = None
+                        continue
+                    drain_task = asyncio.create_task(
+                        _drain_transcription_events(websocket, send_lock, transcriber, state)
+                    )
+                try:
+                    await transcriber.start_turn()
+                except TranscriptionError as exc:
+                    await _send_json(websocket, send_lock, {"type": "error", "message": str(exc)})
+                continue
+
+            if message_type == "audio_chunk":
+                if transcriber is None:
+                    continue  # chunk with no open turn (e.g. a stray late message) -- ignore
+                try:
+                    await transcriber.send_audio(base64.b64decode(message.get("audio", "")))
+                except TranscriptionError as exc:
+                    await _send_json(websocket, send_lock, {"type": "error", "message": str(exc)})
+                continue
+
+            if message_type == "audio_end":
+                if transcriber is not None:
+                    try:
+                        await transcriber.end_turn()
+                    except TranscriptionError as exc:
+                        await _send_json(
+                            websocket, send_lock, {"type": "error", "message": str(exc)}
+                        )
+                continue
+
+            await _send_json(
+                websocket,
+                send_lock,
+                {"type": "error", "message": f"unknown message type {message_type!r}"},
             )
-            continue
-
-        await websocket.send(json.dumps({"type": "thinking"}))
-
-        try:
-            if message_type == "answer" and pending is not None:
-                result = await resume_with_answer(text, pending, session_id=session_id)
-            else:
-                result = await run_text(text, session_id=session_id)
-        except ConfigError as exc:
-            await websocket.send(json.dumps({"type": "error", "message": str(exc)}))
-            continue
-        except Exception as exc:  # noqa: BLE001
-            logger.exception("Pipeline run failed")
-            await websocket.send(json.dumps({"type": "error", "message": str(exc)}))
-            continue
-
-        if result.pending is not None:
-            pending = result.pending
-            audio = await _synthesize_base64(pending.question)
-            await websocket.send(
-                json.dumps({"type": "question", "text": pending.question, "audio": audio})
-            )
-        else:
-            pending = None
-            audio = await _synthesize_base64(FINAL_PROMPT_CONFIRMATION)
-            await websocket.send(
-                json.dumps({"type": "final_prompt", "text": result.final_text, "audio": audio})
-            )
-
-    logger.info("Client disconnected")
+    finally:
+        if drain_task is not None:
+            drain_task.cancel()
+        if transcriber is not None:
+            await transcriber.close()
+        logger.info("Client disconnected")
 
 
 async def serve(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT) -> None:

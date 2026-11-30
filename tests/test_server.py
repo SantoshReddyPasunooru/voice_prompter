@@ -11,6 +11,8 @@ protocol/routing logic in isolation.
 
 from __future__ import annotations
 
+import asyncio
+import base64
 import json
 
 import pytest
@@ -18,6 +20,7 @@ import pytest
 from voice_prompter.config import ConfigError
 from voice_prompter.runner import PendingClarification, RunResult
 from voice_prompter.server import FINAL_PROMPT_CONFIRMATION, _handle_connection
+from voice_prompter.speech.live_transcriber import TranscriptionError, TranscriptionEvent
 
 FAKE_AUDIO_B64 = "ZmFrZS13YXYtYnl0ZXM="  # base64 of "fake-wav-bytes"
 
@@ -44,12 +47,62 @@ class _FakeWebSocket:
         return self
 
     async def __anext__(self):
+        # The real yield point a genuine socket recv() provides -- without
+        # it, server.py's background transcription-draining task (created
+        # via asyncio.create_task on "audio_start") would never actually
+        # get a scheduler turn to run, since none of this fake's other
+        # methods await anything real either.
+        await asyncio.sleep(0)
         if not self._incoming:
             raise StopAsyncIteration
         return self._incoming.pop(0)
 
     async def send(self, raw: str) -> None:
         self.sent.append(json.loads(raw))
+
+
+class _FakeTranscriber:
+    """Fake LiveTranscriber (speech/live_transcriber.py) for testing the
+    audio_* message path without a real Gemini Live session. queue_final
+    pre-loads a transcript that events() yields once started; raise_on_open
+    simulates the Live API rejecting the connection (e.g. missing
+    credentials, rate limit)."""
+
+    def __init__(self, *, raise_on_open: TranscriptionError | None = None) -> None:
+        self._raise_on_open = raise_on_open
+        self.opened = False
+        self.closed = False
+        self.start_turn_calls = 0
+        self.end_turn_calls = 0
+        self.chunks_sent: list[bytes] = []
+        self._queue: asyncio.Queue = asyncio.Queue()
+
+    async def open(self) -> None:
+        if self._raise_on_open is not None:
+            raise self._raise_on_open
+        self.opened = True
+
+    async def start_turn(self) -> None:
+        self.start_turn_calls += 1
+
+    async def send_audio(self, chunk: bytes) -> None:
+        self.chunks_sent.append(chunk)
+
+    async def end_turn(self) -> None:
+        self.end_turn_calls += 1
+
+    async def events(self):
+        while True:
+            event = await self._queue.get()
+            if event is None:
+                return
+            yield event
+
+    async def close(self) -> None:
+        self.closed = True
+
+    def queue_final(self, text: str) -> None:
+        self._queue.put_nowait(TranscriptionEvent(text=text, is_final=True))
 
 
 async def test_request_message_sends_thinking_then_final_prompt(monkeypatch, _fake_tts):
@@ -264,3 +317,103 @@ async def test_final_prompt_synthesizes_a_short_confirmation_not_the_full_text(m
 
     assert seen_texts == [FINAL_PROMPT_CONFIRMATION]
     assert ws.sent[-1]["text"] == "a" * 5000
+
+
+async def test_audio_turn_transcribes_then_runs_the_pipeline(monkeypatch, _fake_tts):
+    fake_transcriber = _FakeTranscriber()
+    fake_transcriber.queue_final("fix the login bug")
+
+    async def fake_run_text(text, *, session_id):
+        assert text == "fix the login bug"
+        assert session_id == "voice-session"
+        return RunResult(final_text="transcribed prompt")
+
+    monkeypatch.setattr("voice_prompter.server.LiveTranscriber", lambda *a, **k: fake_transcriber)
+    monkeypatch.setattr("voice_prompter.server.run_text", fake_run_text)
+
+    chunk_b64 = base64.b64encode(b"pcm-bytes").decode()
+    ws = _FakeWebSocket(
+        [
+            {"type": "audio_start", "session_id": "voice-session"},
+            {"type": "audio_chunk", "audio": chunk_b64, "session_id": "voice-session"},
+            {"type": "audio_end", "session_id": "voice-session"},
+        ]
+    )
+    await _handle_connection(ws)
+
+    assert fake_transcriber.opened
+    assert fake_transcriber.start_turn_calls == 1
+    assert fake_transcriber.chunks_sent == [b"pcm-bytes"]
+    assert fake_transcriber.end_turn_calls == 1
+    assert fake_transcriber.closed
+    assert ws.sent == [
+        {"type": "thinking"},
+        {"type": "final_prompt", "text": "transcribed prompt", "audio": FAKE_AUDIO_B64},
+    ]
+
+
+async def test_audio_turn_with_pending_question_is_treated_as_an_answer(monkeypatch, _fake_tts):
+    # Spoken turns have no explicit "type" the way typed messages do --
+    # whether a final transcript answers a pending question or starts a
+    # fresh request depends solely on whether one is currently pending.
+    pending = PendingClarification(
+        call_id="c1", call_name="adk_request_input", question="which one?"
+    )
+    fake_transcriber = _FakeTranscriber()
+    fake_transcriber.queue_final("the first one")
+
+    async def fake_run_text(text, *, session_id):
+        return RunResult(pending=pending)
+
+    async def fake_resume_with_answer(answer, pending_arg, *, session_id):
+        assert answer == "the first one"
+        assert pending_arg is pending
+        return RunResult(final_text="resolved prompt")
+
+    monkeypatch.setattr("voice_prompter.server.LiveTranscriber", lambda *a, **k: fake_transcriber)
+    monkeypatch.setattr("voice_prompter.server.run_text", fake_run_text)
+    monkeypatch.setattr("voice_prompter.server.resume_with_answer", fake_resume_with_answer)
+
+    ws = _FakeWebSocket(
+        [
+            {"type": "request", "text": "fix the bug", "session_id": "s1"},
+            {"type": "audio_start", "session_id": "s1"},
+            {"type": "audio_end", "session_id": "s1"},
+        ]
+    )
+    await _handle_connection(ws)
+
+    assert ws.sent == [
+        {"type": "thinking"},
+        {"type": "question", "text": "which one?", "audio": FAKE_AUDIO_B64},
+        {"type": "thinking"},
+        {"type": "final_prompt", "text": "resolved prompt", "audio": FAKE_AUDIO_B64},
+    ]
+
+
+async def test_audio_start_failure_reports_error_and_ignores_later_chunks(monkeypatch, _fake_tts):
+    fake_transcriber = _FakeTranscriber(raise_on_open=TranscriptionError("Live API rate limit"))
+
+    monkeypatch.setattr("voice_prompter.server.LiveTranscriber", lambda *a, **k: fake_transcriber)
+
+    chunk_b64 = base64.b64encode(b"pcm-bytes").decode()
+    ws = _FakeWebSocket(
+        [
+            {"type": "audio_start", "session_id": "s1"},
+            # Should be silently ignored -- no turn is open since open() failed.
+            {"type": "audio_chunk", "audio": chunk_b64, "session_id": "s1"},
+            {"type": "audio_end", "session_id": "s1"},
+        ]
+    )
+    await _handle_connection(ws)
+
+    assert ws.sent == [{"type": "error", "message": "Live API rate limit"}]
+    assert fake_transcriber.chunks_sent == []
+    assert fake_transcriber.end_turn_calls == 0
+
+
+async def test_audio_chunk_before_audio_start_is_ignored() -> None:
+    ws = _FakeWebSocket([{"type": "audio_chunk", "audio": "", "session_id": "s1"}])
+    await _handle_connection(ws)
+
+    assert ws.sent == []

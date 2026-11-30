@@ -11,6 +11,20 @@
 const BACKEND_URL = "ws://127.0.0.1:8765";
 const RECONNECT_DELAY_MS = 1000;
 
+// String.fromCharCode(...bytes) blows the call stack on a large buffer --
+// chunking keeps this safe for any mic chunk size without needing a
+// bigger, slower base64 library for what's a very small conversion.
+const BASE64_CHUNK_SIZE = 0x8000;
+
+function arrayBufferToBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += BASE64_CHUNK_SIZE) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + BASE64_CHUNK_SIZE));
+  }
+  return btoa(binary);
+}
+
 export function connectToBackend({ onEvent, onConnectionChange }) {
   let socket = null;
   let closedByUs = false;
@@ -50,6 +64,10 @@ export function connectToBackend({ onEvent, onConnectionChange }) {
   return {
     sendRequest: (text, sessionId) => send({ type: "request", text, session_id: sessionId }),
     sendAnswer: (text, sessionId) => send({ type: "answer", text, session_id: sessionId }),
+    sendAudioStart: (sessionId) => send({ type: "audio_start", session_id: sessionId }),
+    sendAudioChunk: (buffer, sessionId) =>
+      send({ type: "audio_chunk", audio: arrayBufferToBase64(buffer), session_id: sessionId }),
+    sendAudioEnd: (sessionId) => send({ type: "audio_end", session_id: sessionId }),
     close: () => {
       closedByUs = true;
       socket?.close();

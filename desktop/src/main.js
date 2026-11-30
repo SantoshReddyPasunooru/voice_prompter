@@ -1,10 +1,11 @@
 import * as THREE from "three";
 import { connectToBackend } from "./backend.js";
+import { MicrophoneError, startMicCapture } from "./mic.js";
 import { createParticleField, PARTICLE_COUNT } from "./particles.js";
+import { playAudioBase64 } from "./playback.js";
 
 const stateLabel = document.getElementById("state-label");
 const caption = document.getElementById("caption");
-const devInput = document.getElementById("dev-request-input");
 
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(
@@ -82,17 +83,19 @@ const backend = connectToBackend({
         caption.textContent = "";
         break;
       case "question":
-        setState("speaking");
         caption.textContent = message.text;
         awaitingAnswer = true;
+        setState("speaking");
+        playAudioBase64(message.audio, () => setState("idle"));
         break;
       case "final_prompt":
-        setState("idle");
         caption.textContent = message.text;
         awaitingAnswer = false;
         navigator.clipboard
           .writeText(message.text)
           .catch((err) => console.error("[backend] clipboard write failed:", err));
+        setState("speaking");
+        playAudioBase64(message.audio, () => setState("idle"));
         break;
       case "error":
         setState("idle");
@@ -105,54 +108,53 @@ const backend = connectToBackend({
   },
 });
 
-// --- Temporary dev text input -------------------------------------------
-//
-// Stand-in for real voice input until Phase 14's audio bridge exists -- not
-// part of the final voice-only design. Press R to open, type, Enter to
-// send as a request (or as an answer, if a question is currently pending),
-// Escape to cancel.
-function openDevInput() {
-  devInput.classList.add("visible");
-  devInput.value = "";
-  devInput.focus();
-}
-
-function closeDevInput() {
-  devInput.classList.remove("visible");
-  devInput.blur();
-}
-
-devInput.addEventListener("keydown", (event) => {
-  event.stopPropagation(); // don't let I/L/T/S/R fire while typing
-  if (event.key === "Enter") {
-    const text = devInput.value.trim();
-    if (text) {
-      if (awaitingAnswer) backend.sendAnswer(text, sessionId);
-      else backend.sendRequest(text, sessionId);
-    }
-    closeDevInput();
-  } else if (event.key === "Escape") {
-    closeDevInput();
-  }
-});
-
 window.addEventListener("keydown", (event) => {
-  if (document.activeElement === devInput) return;
-
-  if (event.key.toLowerCase() === "r") {
-    openDevInput();
-    return;
-  }
   const state = TEST_KEYS[event.key.toLowerCase()];
   if (state) setState(state);
 });
 
-// Real global push-to-talk: currently still just flips idle/listening for
-// the particle visual (Phase 10). Wiring the hotkey to actually start/stop
-// a request is Phase 14's job, once there's real transcribed speech to send
-// instead of the dev text input above.
-window.voicePrompter?.onHotkey(({ state }) => {
-  setState(state === "down" ? "listening" : "idle");
+// --- Real push-to-talk: hold to speak, release to send -------------------
+//
+// micCapturePromise doubles as both "are we capturing" and a way for a
+// same-tick hotkey release to wait on an in-flight mic start instead of
+// racing it -- getUserMedia's permission prompt (first use) can take long
+// enough that a quick tap's "up" event arrives before "down"'s await
+// resolves, and without this, that capture would be orphaned (never
+// stopped, audio_end never sent).
+let micCapturePromise = null;
+
+window.voicePrompter?.onHotkey(async ({ state }) => {
+  if (state === "down") {
+    if (micCapturePromise) return; // already capturing -- shouldn't happen, but don't double-start
+    setState("listening");
+    caption.textContent = "";
+    micCapturePromise = startMicCapture((chunk) => backend.sendAudioChunk(chunk, sessionId));
+    try {
+      await micCapturePromise;
+    } catch (err) {
+      console.error("[mic] failed to start capture:", err);
+      caption.textContent = err instanceof MicrophoneError ? err.message : "Microphone error.";
+      setState("idle");
+      micCapturePromise = null;
+      return;
+    }
+    backend.sendAudioStart(sessionId);
+    return;
+  }
+
+  // state === "up"
+  if (!micCapturePromise) return;
+  const promise = micCapturePromise;
+  micCapturePromise = null;
+  let stopCapture;
+  try {
+    stopCapture = await promise;
+  } catch {
+    return; // capture never started -- already reported above, nothing to stop
+  }
+  await stopCapture();
+  backend.sendAudioEnd(sessionId);
+  setState("thinking");
 });
 
 // Real measurement, not assumption: this is what caught the first attempt's

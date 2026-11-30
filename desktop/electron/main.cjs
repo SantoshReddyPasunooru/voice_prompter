@@ -4,7 +4,7 @@
 // one directory up) so `npm run dev` here starts the whole app, not just
 // the frontend half of it.
 
-const { app, BrowserWindow, globalShortcut } = require("electron");
+const { app, BrowserWindow, globalShortcut, session } = require("electron");
 const { spawn } = require("node:child_process");
 const path = require("node:path");
 const util = require("node:util");
@@ -165,6 +165,15 @@ function startHotkeyListener() {
 }
 
 app.whenReady().then(() => {
+  // Electron's own permission layer sits in front of the OS's mic prompt --
+  // without explicitly granting "media" here, getUserMedia (mic.js) can be
+  // denied before macOS's own TCC dialog ever appears. This app only ever
+  // asks for the mic (the audio bridge), so granting just that one kind and
+  // denying everything else by default is the tightest handler that still
+  // works.
+  session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
+    callback(permission === "media");
+  });
   startBackend();
   createWindow();
   startHotkeyListener();
