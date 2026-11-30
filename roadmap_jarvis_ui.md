@@ -259,3 +259,128 @@ the client.
 **Done when:** a packaged `.dmg` installs and runs on a clean Mac with no
 Gatekeeper warning, and a version bump auto-updates an already-installed
 copy.
+
+## Action layer
+
+Phases 10–18 are about how you *talk to* the assistant and how the business
+runs underneath; they don't change what it actually does, which until now was
+always the same thing — read context, write a prompt. That changed outside
+this roadmap's numbering: a computer-use browser (`agents/executor.py`,
+`tools/computer_use.py`) and a two-tier shell (`tools/bash.py`) were added as
+the pipeline's 4th stage, specifically scoped to simple, few-click actions
+("open YouTube and play a trailer," "open my project in Cursor") with two
+live-verified safety properties — mandatory confirmation before anything
+consequential, and a hard mechanical cap (action budget + tool-category lock)
+backing up instruction text that proved unreliable alone. This phase is what
+that unlocks: a deliberate, cataloged set of the everyday things someone does
+on their laptop dozens of times a day, built for near-instant response, not
+bolted on ad hoc one request at a time.
+
+### Phase 19 — Daily-task fast path
+
+**Goal:** the ordinary, low-stakes things a person does on their laptop all
+day — open an app, check the battery, turn the volume down, find a file —
+complete in about the time it takes to say them, not several seconds of
+pipeline latency per request.
+
+**Architecture decision (flag before work starts): a fast path around the
+full pipeline, not just a faster executor.** Every request today pays for
+context_gatherer → [clarifier] → reprompter → executor — four stages, each at
+least one model call — because the pipeline's job is crafting a *prompt*,
+which genuinely needs that reasoning. A daily task doesn't: "what's my battery
+percentage" needs zero project context and zero prompt-engineering, so running
+it through all four stages is pure, avoidable latency on top of whatever the
+executor itself takes. Proposed shape, cheapest first — pick one to prototype,
+confirmed against real latency numbers before committing the rest of the
+phase to it:
+
+- [ ] **Local heuristic dispatch (try this first):** a deterministic,
+  zero-model-call check — pattern/keyword match against the catalog below
+  ("open *", "what's my *", "turn * up/down", "take a screenshot", ...) — run
+  on the transcript before any agent starts. A match skips straight to a
+  lightweight single-agent call (the executor's tools, a short, narrow
+  instruction, no context_gatherer/clarifier/reprompter at all); anything
+  that doesn't match falls through to today's full pipeline, completely
+  unchanged. Risk: false negatives (a daily task phrased unusually falls
+  through to the slow path, which is a correctness-preserving failure mode,
+  not a broken one) and false positives (misroutes a real prompt-crafting
+  request into the fast path, where it should just decline/fall through
+  instead of attempting something wrong).
+- [ ] **Fallback: a tiny classifier call,** if the heuristic's false-negative
+  rate turns out too high in practice — one cheap, fast-model call deciding
+  "daily task or prompt request" before the real pipeline starts. Still one
+  model call cheaper than the full chain, but no longer zero-latency.
+- [ ] Measure both against a recorded set of real daily-task phrasings before
+  picking — this phase's whole premise is speed, so it needs actual numbers,
+  not an assumption.
+
+**New, purpose-built tools (prefer these over the model writing a shell
+command from scratch each time)** — a dedicated tool with 1–2 fixed
+parameters is both faster (less for the model to compose and get right) and
+narrower to make safe than a free-text command string reaching
+`run_safe_bash_tool`/`execute_bash`:
+
+- [ ] `tools/system_controls.py` (macOS, via `osascript`/`pmset`/
+  `networksetup`, same established pattern as `tools/browser_tabs.py` and
+  `tools/notes.py`): volume (get/set/mute), brightness (get/set — verify a
+  clean mechanism exists; may need a key-code simulation fallback), battery
+  level/charging status, Wi-Fi network name/on-off, Bluetooth on/off, Do Not
+  Disturb/Focus mode (verify the current macOS mechanism — Shortcuts CLI vs.
+  `defaults write` vs. System Events — before committing to one).
+- [ ] `activate_app(name)` (bring an already-running app forward, distinct
+  from `open -a` which also launches it if not running) and `quit_app(name)`
+  (confirm-tier — may discard unsaved work the tool can't see).
+- [ ] `take_screenshot(save_path=None)` via `screencapture`, distinct from
+  computer_use's own screenshot action — this one captures the whole screen
+  or a file, not a specific browser tab.
+- [ ] Clipboard read/write — `delivery.py` already has a private `pbcopy`
+  helper for the final-prompt flow; promote it to a shared, model-facing
+  tool rather than writing a second copy here.
+
+**Task catalog** (★ = safe tier, no confirmation; ⚠ = confirm tier, via
+`execute_bash` or `request_input`; existing = already works today, no new
+work needed):
+
+| Category | Task | Tier | Mechanism |
+|---|---|---|---|
+| Apps | Open an app, with or without a file/folder argument | ★ existing | `run_safe_bash_tool`'s `open`/`open -a` |
+| Apps | Switch to an already-running app | ★ | new `activate_app` tool |
+| Apps | Quit an app | ⚠ | new `quit_app` tool, confirmed |
+| Apps | Reveal a file/folder in Finder | ★ | `open -R <path>` — add to the safe prefix list |
+| Files | Search for a file by name | ★ | `mdfind` — add to the safe prefix list |
+| Files | Create a new empty folder | ⚠ | `execute_bash` (`mkdir`) |
+| Files | Move a file to Trash / rename / move | ⚠ | `execute_bash` — explicitly "updating," per the user's own bash-scope rule |
+| Files | Empty the Trash permanently | ⚠, extra caution | confirm wording must say "permanent, unrecoverable" explicitly |
+| System | Battery level / charging status | ★ | new `system_controls.py` tool (`pmset -g batt`) |
+| System | Disk space | ★ existing | `df` already in the safe prefix list |
+| System | Current date/time | ★ existing | `date` already in the safe prefix list |
+| System | Volume up/down/mute/set level | ★ | new `system_controls.py` tool |
+| System | Brightness up/down/set level | ★ (pending mechanism verification) | new `system_controls.py` tool |
+| System | Wi-Fi network name / on/off | ★ (read) / ⚠ (toggling off mid-task risks losing connectivity) | new `system_controls.py` tool |
+| System | Bluetooth on/off | ⚠ pending research (no built-in CLI; needs a dependency like `blueutil`) | — |
+| System | Do Not Disturb / Focus mode on/off | ★ pending mechanism verification | new `system_controls.py` tool |
+| System | Lock the screen | ⚠ (ends the interactive session; verify it doesn't also kill the backend's own mic capture) | new tool or `execute_bash` |
+| System | Sleep the display / sleep the Mac | ⚠ | `execute_bash` (`pmset sleepnow`/`displaysleepnow`) |
+| System | Restart / shut down | Out of scope for this phase | kills the very backend process serving the request — needs its own design, not a quick add |
+| Clipboard | Read / write clipboard text | ★ | promote `delivery.py`'s `pbcopy` helper; add a `pbpaste` read tool |
+| Screenshots | Capture the whole screen / a region to a file | ★ | new `take_screenshot` tool (`screencapture`) |
+| Web | Quick factual lookup ("what's the weather," "what time is it in Tokyo") | ★ existing | `google_search`, text-only answer — no browser needed, the fastest path available |
+| Web | Open a specific site and do one obvious thing on it | ★/⚠ existing | computer_use, already scoped to exactly this in Phase [today's executor work] |
+| Dev | git status/log/diff, run tests, lint | ★ existing | already in the safe prefix list |
+| Communication | Send a message/email, post something | ⚠, always, no fast path | inherently consequential — explicitly NOT part of the "instant" subset; set this expectation up front so "fast daily tasks" doesn't quietly start meaning "fast message-sending" |
+
+**Safety carry-overs from the executor work this builds on** (not redone,
+just reaffirmed as still in force for every new tool above): mandatory
+confirmation before anything consequential is still enforced the same way
+(`request_input`/`adk_request_confirmation`, unified in `runner.py`); the
+action budget and tool-category lock still apply if a daily-task request
+somehow ends up in the full executor path instead of the fast path; no new
+tool here gets a bespoke, ad hoc confirmation mechanism of its own.
+
+**Done when:** a recorded set of everyday phrasings ("open Spotify," "what's
+my battery at," "turn the volume down," "find my resume," "take a
+screenshot") each complete end to end inside the fast path with no
+project-context or clarifying-question overhead, every confirm-tier action
+in the catalog still asks before running, and the full prompt-crafting
+pipeline's behavior is provably unchanged for anything that isn't a daily
+task (same requests, same outputs, before and after this phase).
