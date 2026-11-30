@@ -36,6 +36,7 @@ from voice_prompter.config import (
     DEFAULT_CLARIFIER_STYLE,
 )
 from voice_prompter.tools.browser_tabs import build_browser_tools
+from voice_prompter.tools.github import build_github_tools
 from voice_prompter.tools.notes import build_notes_tools
 from voice_prompter.tools.safety import AllowList
 
@@ -52,6 +53,7 @@ def build_pipeline(
     browser_enabled: bool = False,
     browser_deny_list: tuple[str, ...] = DEFAULT_BROWSER_DENY_LIST,
     notes_enabled: bool = False,
+    github_enabled: bool = False,
     memory_enabled: bool = False,
 ) -> SequentialAgent:
     """Builds the context_gatherer -> [clarifier] -> reprompter pipeline.
@@ -60,23 +62,30 @@ def build_pipeline(
     orthogonal to clarification_mode -- mode decides whether to ask at all,
     style decides how the question is phrased once it's decided to ask.
 
-    browser_enabled/notes_enabled gate the Phase 7 context-source tools
-    (tools/browser_tabs.py, tools/notes.py); both default to False here
-    so a bare build_pipeline() call stays exactly the Phase 6 pipeline —
-    real defaults live in Settings, not here.
+    browser_enabled/notes_enabled/github_enabled gate the opt-in
+    context-source tools (tools/browser_tabs.py, tools/notes.py,
+    tools/github.py); all default to False here so a bare build_pipeline()
+    call stays exactly the Phase 6 pipeline — real defaults live in
+    Settings, not here.
 
     context_gatherer runs once, before any clarifying question, so if it
     didn't read something it needed, there's no way back to it — the same
-    browser/notes tools are also given to clarifier and reprompter as a
-    recovery path (e.g. the user answers a clarifying question with "use
-    the Chrome tab" or a URL; whichever agent is still running when that
-    answer arrives can act on it directly instead of claiming it can't).
+    browser/notes/github tools are also given to clarifier and reprompter
+    as a recovery path (e.g. the user answers a clarifying question with
+    "use the Chrome tab" or a URL; whichever agent is still running when
+    that answer arrives can act on it directly instead of claiming it
+    can't).
     """
     browser_tools = build_browser_tools(browser_deny_list) if browser_enabled else None
     notes_tools = build_notes_tools() if notes_enabled else None
+    github_tools = build_github_tools(allow_list) if github_enabled else None
 
     context_gatherer = build_context_gatherer(
-        model_name, allow_list, browser_tools=browser_tools, notes_tools=notes_tools
+        model_name,
+        allow_list,
+        browser_tools=browser_tools,
+        notes_tools=notes_tools,
+        github_tools=github_tools,
     )
     reprompter = build_reprompter(
         model_name,
@@ -84,6 +93,7 @@ def build_pipeline(
         memory_enabled=memory_enabled,
         browser_tools=browser_tools,
         notes_tools=notes_tools,
+        github_tools=github_tools,
     )
 
     sub_agents: list[LlmAgent] = [context_gatherer]
@@ -95,6 +105,7 @@ def build_pipeline(
                 memory_enabled=memory_enabled,
                 browser_tools=browser_tools,
                 notes_tools=notes_tools,
+                github_tools=github_tools,
             )
         )
     sub_agents.append(reprompter)

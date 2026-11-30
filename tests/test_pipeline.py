@@ -151,29 +151,50 @@ def test_notes_enabled_gives_reprompter_a_recovery_path(allow_list):
     assert len(reprompter.tools) == 1
 
 
+def test_github_enabled_adds_one_tool_to_context_gatherer(allow_list):
+    pipeline = build_pipeline("gemini-3.1-flash-lite", allow_list, github_enabled=True)
+    context_gatherer = get_sub_agent(pipeline, "context_gatherer")
+    assert len(context_gatherer.tools) == 4 + 1
+
+
+def test_github_enabled_gives_clarifier_a_recovery_path(allow_list):
+    pipeline = build_pipeline("gemini-3.1-flash-lite", allow_list, github_enabled=True)
+    clarifier = get_sub_agent(pipeline, "clarifier")
+    assert len(clarifier.tools) == 1 + 1  # request_input + list_github_issues_and_prs
+
+
+def test_github_enabled_gives_reprompter_a_recovery_path(allow_list):
+    pipeline = build_pipeline("gemini-3.1-flash-lite", allow_list, github_enabled=True)
+    reprompter = get_sub_agent(pipeline, "reprompter")
+    assert len(reprompter.tools) == 1
+
+
 def test_context_gatherer_clarifier_reprompter_share_browser_and_notes_tools(allow_list):
     # Not just "same count" -- the exact same tool callables, so enabling
     # one of these never has to be wired into three places separately.
     pipeline = build_pipeline(
-        "gemini-3.1-flash-lite", allow_list, browser_enabled=True, notes_enabled=True
+        "gemini-3.1-flash-lite",
+        allow_list,
+        browser_enabled=True,
+        notes_enabled=True,
+        github_enabled=True,
     )
     context_gatherer = get_sub_agent(pipeline, "context_gatherer")
     clarifier = get_sub_agent(pipeline, "clarifier")
     reprompter = get_sub_agent(pipeline, "reprompter")
 
-    browser_and_notes_names = {
+    shared_tool_names = {
         "list_open_tabs_tool",
         "read_tab_text_tool",
         "fetch_url_text_tool",
         "search_notes_tool",
+        "list_github_issues_and_prs_tool",
     }
-    cg_tools = {t.__name__ for t in context_gatherer.tools if t.__name__ in browser_and_notes_names}
+    cg_tools = {t.__name__ for t in context_gatherer.tools if t.__name__ in shared_tool_names}
     clarifier_tools = {
-        t.__name__ for t in clarifier.tools if getattr(t, "__name__", "") in browser_and_notes_names
+        t.__name__ for t in clarifier.tools if getattr(t, "__name__", "") in shared_tool_names
     }
     reprompter_tools = {
-        t.__name__
-        for t in reprompter.tools
-        if getattr(t, "__name__", "") in browser_and_notes_names
+        t.__name__ for t in reprompter.tools if getattr(t, "__name__", "") in shared_tool_names
     }
-    assert cg_tools == clarifier_tools == reprompter_tools == browser_and_notes_names
+    assert cg_tools == clarifier_tools == reprompter_tools == shared_tool_names

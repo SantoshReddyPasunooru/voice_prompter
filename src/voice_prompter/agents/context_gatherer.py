@@ -78,6 +78,14 @@ Use this when the request references something the user wrote before \
 ("like I noted", "my notes on X") rather than guessing at it.
 """
 
+_GITHUB_ADDENDUM = """
+- list_github_issues_and_prs_tool(root): open issues and pull requests for \
+the project's GitHub repo (detected automatically from its .git/config — \
+you don't need to ask the user for a repo name or URL). Use this when the \
+request references "the open issues", "my PRs", "what's in the backlog", \
+or similar — not for every request.
+"""
+
 _RULES_AND_OUTPUT = """
 ## Rules
 
@@ -112,12 +120,14 @@ context budget for another agent, not a full report.
 """
 
 
-def build_instruction(*, browser_enabled: bool, notes_enabled: bool) -> str:
+def build_instruction(*, browser_enabled: bool, notes_enabled: bool, github_enabled: bool) -> str:
     parts = [_BASE_INSTRUCTION]
     if browser_enabled:
         parts.append(_BROWSER_ADDENDUM)
     if notes_enabled:
         parts.append(_NOTES_ADDENDUM)
+    if github_enabled:
+        parts.append(_GITHUB_ADDENDUM)
     parts.append(_RULES_AND_OUTPUT)
     return "".join(parts)
 
@@ -129,32 +139,37 @@ def build_context_gatherer(
     *,
     browser_tools: list[Callable] | None = None,
     notes_tools: list[Callable] | None = None,
+    github_tools: list[Callable] | None = None,
 ) -> LlmAgent:
     """Builds the context_gatherer LlmAgent, bound to `allow_list`.
 
     `extra_toolsets` (e.g. the read-only filesystem MCP toolset) are only
     needed when extra_roots beyond the project are configured.
-    `browser_tools`/`notes_tools` (see tools/browser_tabs.py,
-    tools/notes.py) are only passed when those Phase 7 sources are enabled
-    — their presence also drives which instruction addenda get included,
-    so the model is never told about a tool it doesn't actually have.
+    `browser_tools`/`notes_tools`/`github_tools` (see tools/browser_tabs.py,
+    tools/notes.py, tools/github.py) are only passed when those opt-in
+    sources are enabled — their presence also drives which instruction
+    addenda get included, so the model is never told about a tool it
+    doesn't actually have.
     """
     tools: list[ToolUnion] = [
         *build_context_tools(allow_list),
         *(browser_tools or []),
         *(notes_tools or []),
+        *(github_tools or []),
         *(extra_toolsets or []),
     ]
     return LlmAgent(
         name="context_gatherer",
         model=resolve_model(model_name),
         description=(
-            "Reads only the project files (and, if enabled, open browser tabs "
-            "and Apple Notes) relevant to the user's request and writes a "
-            "compact context bundle for the reprompter."
+            "Reads only the project files (and, if enabled, open browser tabs, "
+            "Apple Notes, and GitHub issues/PRs) relevant to the user's "
+            "request and writes a compact context bundle for the reprompter."
         ),
         instruction=build_instruction(
-            browser_enabled=bool(browser_tools), notes_enabled=bool(notes_tools)
+            browser_enabled=bool(browser_tools),
+            notes_enabled=bool(notes_tools),
+            github_enabled=bool(github_tools),
         ),
         tools=tools,
         output_key="context_bundle",

@@ -3,7 +3,7 @@ import pytest
 from voice_prompter.agents.context_gatherer import build_context_gatherer, build_instruction
 from voice_prompter.tools.safety import AllowList
 
-_INSTRUCTION = build_instruction(browser_enabled=False, notes_enabled=False)
+_INSTRUCTION = build_instruction(browser_enabled=False, notes_enabled=False, github_enabled=False)
 
 
 @pytest.fixture
@@ -51,3 +51,12 @@ def test_instruction_sets_a_tool_call_budget():
 
 def test_instruction_requires_listing_plausible_candidates_as_ambiguity():
     assert "ambiguity" in _INSTRUCTION.lower()
+
+
+def test_github_disabled_omits_github_addendum():
+    assert "list_github_issues_and_prs_tool" not in _INSTRUCTION
+
+
+def test_github_enabled_adds_github_addendum():
+    instruction = build_instruction(browser_enabled=False, notes_enabled=False, github_enabled=True)
+    assert "list_github_issues_and_prs_tool" in instruction
