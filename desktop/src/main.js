@@ -51,13 +51,31 @@ function setState(state) {
   if (state === currentState) return;
   currentState = state;
   field.setState(state);
-  stateLabel.textContent = state;
+  // A reconnect attempt mid-state takes over this same label (see
+  // setConnectionStatus below) -- don't fight it by writing the normal
+  // state text underneath while that's showing.
+  if (!stateLabel.classList.contains("warning")) stateLabel.textContent = state;
 }
 
-// kind selects a color via CSS class (style.css) -- "warning" (yellow,
-// e.g. "backend disconnected") or "error" (red, e.g. a failed request),
-// defaulting to the normal caption color for everything else. Same font
-// in all three; only the color changes.
+// Connectivity status ("backend disconnected -- reconnecting") isn't
+// conversational content -- it's a property of the app itself, so it
+// takes over the state label (pulsing amber) instead of adding a second
+// floating line of text elsewhere on screen. Restores the real current
+// state once reconnected.
+function setConnectionStatus(connected) {
+  if (!connected) {
+    stateLabel.textContent = "reconnecting";
+    stateLabel.classList.add("warning");
+  } else if (stateLabel.classList.contains("warning")) {
+    stateLabel.classList.remove("warning");
+    stateLabel.textContent = currentState;
+  }
+}
+
+// kind selects a color/shape via CSS class (style.css) -- "warning"
+// (yellow pill, e.g. "didn't catch anything") or "error" (red pill, e.g.
+// a failed request), defaulting to the normal caption style for
+// everything else (conversational content: questions, final prompts).
 function setCaption(text, kind = "normal") {
   caption.textContent = text;
   caption.classList.toggle("warning", kind === "warning");
@@ -114,8 +132,7 @@ let sessionCancelled = false;
 const backend = connectToBackend({
   onConnectionChange: (connected) => {
     backendConnected = connected;
-    if (!connected) setCaption("backend disconnected -- reconnecting...", "warning");
-    else if (caption.classList.contains("warning")) setCaption("");
+    setConnectionStatus(connected);
   },
   onEvent: (message) => {
     if (sessionCancelled) return;
