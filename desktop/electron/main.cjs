@@ -4,7 +4,7 @@
 // one directory up) so `npm run dev` here starts the whole app, not just
 // the frontend half of it.
 
-const { app, BrowserWindow, globalShortcut, session } = require("electron");
+const { app, BrowserWindow, globalShortcut, session, ipcMain, clipboard } = require("electron");
 const { spawn } = require("node:child_process");
 const path = require("node:path");
 const util = require("node:util");
@@ -193,6 +193,12 @@ app.whenReady().then(() => {
   // works.
   session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
     callback(permission === "media");
+  });
+  // See preload.cjs's copyToClipboard for why this goes through the main
+  // process's native clipboard instead of the renderer's own
+  // navigator.clipboard.
+  ipcMain.on("voice-prompter:copy", (_event, text) => {
+    clipboard.writeText(text);
   });
   startBackend();
   createWindow();

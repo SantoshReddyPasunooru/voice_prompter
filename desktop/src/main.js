@@ -137,9 +137,7 @@ const backend = connectToBackend({
         caption.textContent = message.text;
         awaitingAnswer = false;
         continuousConversation = false;
-        navigator.clipboard
-          .writeText(message.text)
-          .catch((err) => console.error("[backend] clipboard write failed:", err));
+        window.voicePrompter?.copyToClipboard(message.text);
         setState("speaking");
         playAudioBase64(message.audio, () => setState("idle"));
         break;

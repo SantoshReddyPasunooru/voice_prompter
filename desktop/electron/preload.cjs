@@ -15,4 +15,13 @@ contextBridge.exposeInMainWorld("voicePrompter", {
     ipcRenderer.on("voice-prompter:open", handler);
     return () => ipcRenderer.removeListener("voice-prompter:open", handler);
   },
+  // Goes through the main process's native clipboard module rather than
+  // the renderer's own navigator.clipboard -- the web Clipboard API
+  // refuses to write unless the document has focus (NotAllowedError),
+  // which this always-visible ambient overlay often won't have (confirmed
+  // live: a final prompt delivered while looking at another app silently
+  // failed to copy, with nothing but a console.error no one was watching).
+  // Electron's clipboard module is a native OS call with no such
+  // restriction.
+  copyToClipboard: (text) => ipcRenderer.send("voice-prompter:copy", text),
 });
