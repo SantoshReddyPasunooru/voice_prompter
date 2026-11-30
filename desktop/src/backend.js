@@ -69,6 +69,7 @@ export function connectToBackend({ onEvent, onConnectionChange }) {
       send({ type: "audio_chunk", audio: arrayBufferToBase64(buffer), session_id: sessionId }),
     sendAudioEnd: (sessionId) => send({ type: "audio_end", session_id: sessionId }),
     sendGreet: (sessionId) => send({ type: "greet", session_id: sessionId }),
+    sendCancel: (sessionId) => send({ type: "cancel", session_id: sessionId }),
     close: () => {
       closedByUs = true;
       socket?.close();

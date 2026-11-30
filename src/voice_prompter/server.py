@@ -13,6 +13,7 @@ messages.
     {"type": "request",    "text": str, "session_id": str}
     {"type": "answer",     "text": str, "session_id": str}
     {"type": "greet",      "session_id": str}
+    {"type": "cancel",     "session_id": str}
     {"type": "audio_start", "session_id": str}
     {"type": "audio_chunk", "audio": str, "session_id": str}
     {"type": "audio_end",   "session_id": str}
@@ -33,6 +34,14 @@ sends it right after showing the window, the server replies with a fixed
 greeting ("Hey, what's up?") synthesized once and cached module-wide --
 it never changes, so there's no reason to pay for a fresh TTS call every
 time someone opens the app.
+
+"cancel" is the Escape-to-quit flow (main.js): clears any pending
+clarifying question, and if a spoken turn is currently open, closes it
+out with the transcriber (so the Live API turn doesn't stay open
+indefinitely) but discards whatever it transcribed instead of running the
+pipeline on it -- the user asked to cancel, not to submit whatever they'd
+said so far. Produces no reply; the client already resets its own UI the
+moment it sends this.
 
 "audio", when present, is base64-encoded WAV bytes (see tts.py) -- null if
 speech synthesis failed, so a TTS hiccup degrades to text-only instead of
@@ -113,6 +122,15 @@ class _ConnectionState:
     def __init__(self) -> None:
         self.pending: PendingClarification | None = None
         self.voice_session_id: str = "desktop"
+        # Whether a spoken turn is currently open on the transcriber (between
+        # "audio_start" and "audio_end") -- "cancel" only needs to close one
+        # out if one is actually open.
+        self.turn_open: bool = False
+        # Set by "cancel" while a turn is open: the *next* final transcript
+        # the draining task sees is the leftover from that cancelled turn,
+        # not a new request -- swallow it once instead of running the
+        # pipeline on whatever was said before the user cancelled.
+        self.discard_next_transcript: bool = False
 
 
 async def _synthesize_base64(text: str) -> str | None:
@@ -199,6 +217,9 @@ async def _drain_transcription_events(
     try:
         async for event in transcriber.events():
             if event.is_final and event.text:
+                if state.discard_next_transcript:
+                    state.discard_next_transcript = False
+                    continue
                 await _run_pipeline_turn(
                     websocket, send_lock, event.text, state.voice_session_id, state, is_answer=True
                 )
@@ -243,6 +264,17 @@ async def _handle_connection(websocket) -> None:
                 await _send_json(websocket, send_lock, payload)
                 continue
 
+            if message_type == "cancel":
+                state.pending = None
+                if transcriber is not None and state.turn_open:
+                    state.turn_open = False
+                    state.discard_next_transcript = True
+                    try:
+                        await transcriber.end_turn()
+                    except TranscriptionError:
+                        pass  # best-effort -- cancelling shouldn't itself surface an error
+                continue
+
             if message_type == "audio_start":
                 state.voice_session_id = session_id
                 if transcriber is None:
@@ -260,6 +292,7 @@ async def _handle_connection(websocket) -> None:
                     )
                 try:
                     await transcriber.start_turn()
+                    state.turn_open = True
                 except TranscriptionError as exc:
                     await _send_json(websocket, send_lock, {"type": "error", "message": str(exc)})
                 continue
@@ -275,6 +308,7 @@ async def _handle_connection(websocket) -> None:
 
             if message_type == "audio_end":
                 if transcriber is not None:
+                    state.turn_open = False
                     try:
                         await transcriber.end_turn()
                     except TranscriptionError as exc:

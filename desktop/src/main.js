@@ -2,7 +2,7 @@ import * as THREE from "three";
 import { connectToBackend } from "./backend.js";
 import { MicrophoneError, startMicCapture } from "./mic.js";
 import { createParticleField, PARTICLE_COUNT } from "./particles.js";
-import { playAudioBase64 } from "./playback.js";
+import { playAudioBase64, stopPlayback } from "./playback.js";
 
 const stateLabel = document.getElementById("state-label");
 const caption = document.getElementById("caption");
@@ -90,6 +90,17 @@ function clearResponseTimeout() {
   }
 }
 
+// Escape cancels whatever's in flight, but the pipeline run behind an
+// *already-dispatched* "thinking" can't actually be aborted mid-flight
+// (no cancellation plumbing in runner.py) -- its eventual reply would
+// otherwise arrive late and yank the UI back out of idle right after the
+// user explicitly cancelled. This swallows exactly that: every event is
+// ignored until the user deliberately starts a *new* turn (beginTurn/
+// onOpen below both clear it first), not just the next one, since a
+// stray "thinking" plus a later "question"/"final_prompt" could both
+// still be in flight when cancel fires.
+let sessionCancelled = false;
+
 const backend = connectToBackend({
   onConnectionChange: (connected) => {
     backendConnected = connected;
@@ -99,6 +110,7 @@ const backend = connectToBackend({
     }
   },
   onEvent: (message) => {
+    if (sessionCancelled) return;
     switch (message.type) {
       case "thinking":
         setState("thinking");
@@ -145,6 +157,10 @@ const backend = connectToBackend({
 });
 
 window.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    cancelSession();
+    return;
+  }
   const state = TEST_KEYS[event.key.toLowerCase()];
   if (state) setState(state);
 });
@@ -161,8 +177,28 @@ window.addEventListener("keydown", (event) => {
 let micCapturePromise = null;
 let stopCaptureFn = null;
 
+// --- Escape: cancel whatever's in flight and return to a clean idle
+// state -----------------------------------------------------------------
+function cancelSession() {
+  sessionCancelled = true;
+  clearResponseTimeout();
+  stopPlayback();
+  if (micCapturePromise) {
+    const promise = micCapturePromise;
+    micCapturePromise = null;
+    promise.then((stop) => stop()).catch(() => {});
+  }
+  stopCaptureFn = null;
+  backend.sendCancel(sessionId);
+  awaitingAnswer = false;
+  continuousConversation = false;
+  caption.textContent = "";
+  setState("idle");
+}
+
 async function beginTurn({ silenceEnabled }) {
   if (micCapturePromise) return; // already capturing -- don't double-start
+  sessionCancelled = false;
   setState("listening");
   caption.textContent = "";
   micCapturePromise = startMicCapture(
@@ -215,6 +251,7 @@ window.voicePrompter?.onHotkey(({ state }) => {
 // 5s of silence -----------------------------------------------------------
 window.voicePrompter?.onOpen(() => {
   if (micCapturePromise || currentState !== "idle") return; // already mid-conversation
+  sessionCancelled = false;
   continuousConversation = true;
   setState("speaking");
   caption.textContent = "";

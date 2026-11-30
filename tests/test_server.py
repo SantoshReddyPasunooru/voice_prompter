@@ -68,8 +68,20 @@ class _FakeTranscriber:
     simulates the Live API rejecting the connection (e.g. missing
     credentials, rate limit)."""
 
-    def __init__(self, *, raise_on_open: TranscriptionError | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        raise_on_open: TranscriptionError | None = None,
+        final_on_end_turn: str | None = None,
+    ) -> None:
         self._raise_on_open = raise_on_open
+        # Models the real Live API's own causality: a final transcript only
+        # becomes available *because* the turn ended, not independently of
+        # it -- queuing it eagerly (before end_turn() is even called) would
+        # let a test's drain task see it before a same-turn "cancel" has
+        # had a chance to set discard_next_transcript, which doesn't match
+        # how the real session behaves.
+        self._final_on_end_turn = final_on_end_turn
         self.opened = False
         self.closed = False
         self.start_turn_calls = 0
@@ -90,6 +102,8 @@ class _FakeTranscriber:
 
     async def end_turn(self) -> None:
         self.end_turn_calls += 1
+        if self._final_on_end_turn is not None:
+            self.queue_final(self._final_on_end_turn)
 
     async def events(self):
         while True:
@@ -481,3 +495,77 @@ async def test_greet_does_not_cache_a_synthesis_failure(monkeypatch):
         {"type": "greeting", "text": GREETING_TEXT, "audio": None},
         {"type": "greeting", "text": GREETING_TEXT, "audio": FAKE_AUDIO_B64},
     ]
+
+
+async def test_cancel_with_no_open_turn_is_a_safe_noop() -> None:
+    # Escape, pressed while idle (or while a text-only conversation is
+    # mid-flight) -- nothing to close out, no reply, no crash.
+    ws = _FakeWebSocket([{"type": "cancel", "session_id": "s1"}])
+    await _handle_connection(ws)
+
+    assert ws.sent == []
+
+
+async def test_cancel_clears_a_pending_clarifying_question(monkeypatch, _fake_tts):
+    # After cancel, the next utterance must be treated as a fresh request,
+    # not an answer to the question the user cancelled out of.
+    pending = PendingClarification(
+        call_id="c1", call_name="adk_request_input", question="which one?"
+    )
+    seen_is_answer = []
+
+    async def fake_run_text(text, *, session_id):
+        seen_is_answer.append(False)
+        return RunResult(pending=pending)
+
+    monkeypatch.setattr("voice_prompter.server.run_text", fake_run_text)
+
+    ws = _FakeWebSocket(
+        [
+            {"type": "request", "text": "fix the bug", "session_id": "s1"},
+            {"type": "cancel", "session_id": "s1"},
+            {"type": "answer", "text": "never mind, something else", "session_id": "s1"},
+        ]
+    )
+    await _handle_connection(ws)
+
+    # Both "request" and the post-cancel "answer" went through run_text,
+    # not resume_with_answer -- state.pending was cleared by "cancel" in
+    # between, so the "answer" message's own is_answer=True had nothing to
+    # resolve against and fell back to a fresh request (same fallback
+    # behavior as test_answer_with_no_pending_question_falls_back_to_request).
+    assert ws.sent == [
+        {"type": "thinking"},
+        {"type": "question", "text": "which one?", "audio": FAKE_AUDIO_B64},
+        {"type": "thinking"},
+        {"type": "question", "text": "which one?", "audio": FAKE_AUDIO_B64},
+    ]
+
+
+async def test_cancel_during_open_turn_discards_the_transcript(monkeypatch, _fake_tts):
+    # Whatever was said before cancelling still surfaces as a final event
+    # once end_turn() closes the turn out (the Live API doesn't know it
+    # was discarded) -- it must be swallowed, not run through the pipeline.
+    fake_transcriber = _FakeTranscriber(final_on_end_turn="fix the login bug")
+    pipeline_calls = []
+
+    async def fake_run_text(text, *, session_id):
+        pipeline_calls.append(text)
+        return RunResult(final_text="should never be reached")
+
+    monkeypatch.setattr("voice_prompter.server.LiveTranscriber", lambda *a, **k: fake_transcriber)
+    monkeypatch.setattr("voice_prompter.server.run_text", fake_run_text)
+
+    ws = _FakeWebSocket(
+        [
+            {"type": "audio_start", "session_id": "s1"},
+            {"type": "cancel", "session_id": "s1"},
+        ]
+    )
+    await _handle_connection(ws)
+
+    assert pipeline_calls == []
+    # "cancel" already closed the turn out with the transcriber -- it's
+    # not left open waiting for a redundant "audio_end" that never comes.
+    assert fake_transcriber.end_turn_calls == 1
+    assert ws.sent == []
