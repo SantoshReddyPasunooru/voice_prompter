@@ -3,7 +3,7 @@
 # "all off" — unknown keys here are rejected with a clear error.
 
 [integrations]
-github = false
+github = true
 gitlab = false
 notion = false
 google_apps = false
