@@ -92,9 +92,11 @@ class _FakeTranscriber:
         self,
         *,
         raise_on_open: TranscriptionError | None = None,
+        raise_on_start_turn: TranscriptionError | None = None,
         final_on_end_turn: str | None = None,
     ) -> None:
         self._raise_on_open = raise_on_open
+        self._raise_on_start_turn = raise_on_start_turn
         # Models the real Live API's own causality: a final transcript only
         # becomes available *because* the turn ended, not independently of
         # it -- queuing it eagerly (before end_turn() is even called) would
@@ -116,6 +118,8 @@ class _FakeTranscriber:
 
     async def start_turn(self) -> None:
         self.start_turn_calls += 1
+        if self._raise_on_start_turn is not None:
+            raise self._raise_on_start_turn
 
     async def send_audio(self, chunk: bytes) -> None:
         self.chunks_sent.append(chunk)
@@ -444,6 +448,55 @@ async def test_audio_start_failure_reports_error_and_ignores_later_chunks(monkey
     assert ws.sent == [{"type": "error", "message": "Live API rate limit"}]
     assert fake_transcriber.chunks_sent == []
     assert fake_transcriber.end_turn_calls == 0
+
+
+async def test_dead_transcriber_is_replaced_not_reused_on_the_next_audio_start(
+    monkeypatch, _fake_tts
+):
+    # Regression test: a TranscriptionError mid-connection (e.g. the Live
+    # session closing with a policy/idle-timeout WS code) used to leave
+    # `transcriber` pointing at the same dead object -- every later
+    # audio_start skipped creating a fresh one (it only does that when
+    # transcriber is None), so one blip silently broke voice input for the
+    # rest of the connection until the whole app was restarted.
+    dead_transcriber = _FakeTranscriber(
+        raise_on_start_turn=TranscriptionError("connection dropped unexpectedly (code 1008)")
+    )
+    fresh_transcriber = _FakeTranscriber()
+    fresh_transcriber.queue_final("fix the login bug")
+    made = [dead_transcriber, fresh_transcriber]
+
+    async def fake_run_text(text, *, session_id):
+        assert text == "fix the login bug"
+        return RunResult(final_text="transcribed prompt")
+
+    monkeypatch.setattr("voice_prompter.server.LiveTranscriber", lambda *a, **k: made.pop(0))
+    monkeypatch.setattr("voice_prompter.server.run_text", fake_run_text)
+
+    chunk_b64 = base64.b64encode(b"pcm-bytes").decode()
+    ws = _FakeWebSocket(
+        [
+            {"type": "audio_start", "session_id": "s1"},  # dies on start_turn
+            {"type": "audio_start", "session_id": "s1"},  # must open a fresh transcriber
+            {"type": "audio_chunk", "audio": chunk_b64, "session_id": "s1"},
+            {"type": "audio_end", "session_id": "s1"},
+        ]
+    )
+    await _handle_connection(ws)
+
+    assert dead_transcriber.closed
+    assert fresh_transcriber.opened
+    assert fresh_transcriber.chunks_sent == [b"pcm-bytes"]
+    assert fresh_transcriber.end_turn_calls == 1
+    assert ws.sent[0] == {
+        "type": "error",
+        "message": "connection dropped unexpectedly (code 1008)",
+    }
+    assert ws.sent[-1] == {
+        "type": "final_prompt",
+        "text": "transcribed prompt",
+        "audio": FAKE_AUDIO_B64,
+    }
 
 
 async def test_audio_chunk_before_audio_start_is_ignored() -> None:

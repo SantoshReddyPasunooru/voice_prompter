@@ -71,6 +71,18 @@ def _translate_error(exc: Exception) -> TranscriptionError:
         return TranscriptionError(
             "The live transcription connection dropped unexpectedly. Try again."
         )
+    # google-genai's live.py already catches the raw websockets ConnectionClosed
+    # itself and re-raises it as its own APIError (code set to the WS close
+    # code, e.g. 1008) before it ever reaches us — so the branch above never
+    # actually fires for a dropped Live API session, and this fell through to
+    # the generic branch below, surfacing an opaque "1008 None. The operation
+    # was aborted." to the user. WS close codes (RFC 6455) start at 1000; a
+    # genuine HTTP-derived APIError code never reaches that high, so this is a
+    # safe, non-overlapping discriminator between the two causes.
+    if isinstance(exc, genai_errors.APIError) and exc.code is not None and exc.code >= 1000:
+        return TranscriptionError(
+            f"The live transcription connection dropped unexpectedly (code {exc.code}). Try again."
+        )
     if isinstance(exc, genai_errors.APIError):
         return TranscriptionError(f"Gemini Live API error ({exc.code}): {exc}")
     return TranscriptionError(f"Live transcription failed: {exc}")

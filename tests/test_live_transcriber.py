@@ -78,6 +78,30 @@ def test_translate_error_generic_api_error():
     assert "503" in str(translated)
 
 
+def test_translate_error_live_session_dropped_with_ws_close_code():
+    # google.genai.live catches the raw websockets ConnectionClosed itself
+    # and re-raises it as its own APIError with code set to the WS close
+    # code (e.g. 1008) before it ever reaches us -- so the
+    # ws_exceptions.ConnectionClosed branch above never actually fires for
+    # a dropped Live API session. Before this was handled, it fell through
+    # to the generic branch and surfaced an opaque "1008 None. The
+    # operation was aborted." straight to the user.
+    exc = genai_errors.APIError(code=1008, response_json={})
+    translated = _translate_error(exc)
+    assert "dropped" in str(translated).lower()
+    assert "1008" in str(translated)
+
+
+def test_translate_error_distinguishes_ws_close_codes_from_http_codes():
+    # WS close codes (RFC 6455) start at 1000; no genuine HTTP-derived
+    # APIError code reaches that high, so >= 1000 is a safe discriminator
+    # -- a real HTTP error code (e.g. 503) must still take the generic
+    # branch, not the connection-dropped one.
+    exc = genai_errors.APIError(code=503, response_json={})
+    translated = _translate_error(exc)
+    assert "dropped" not in str(translated).lower()
+
+
 def test_translate_error_unknown_exception():
     translated = _translate_error(ValueError("boom"))
     assert "boom" in str(translated)

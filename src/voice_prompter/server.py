@@ -282,6 +282,24 @@ async def _handle_connection(websocket) -> None:
     drain_task: asyncio.Task | None = None
     logger.info("Client connected")
 
+    async def _drop_dead_transcriber() -> None:
+        # A TranscriptionError from start_turn/send_audio/end_turn means
+        # the underlying Live session is dead (e.g. the server closed it
+        # mid-connection with a policy/idle-timeout WS code -- see
+        # live_transcriber.py's 1008 handling). Without this, `transcriber`
+        # stayed set to that same dead object, so every later audio_start
+        # skipped creating a fresh one (it only does that when transcriber
+        # is None) and kept retrying the same broken session -- one blip
+        # then silently broke voice input for the rest of the connection,
+        # until the app was restarted.
+        nonlocal transcriber, drain_task
+        if drain_task is not None:
+            drain_task.cancel()
+            drain_task = None
+        if transcriber is not None:
+            await transcriber.close()
+            transcriber = None
+
     try:
         async for raw_message in websocket:
             try:
@@ -341,6 +359,7 @@ async def _handle_connection(websocket) -> None:
                     state.turn_open = True
                 except TranscriptionError as exc:
                     await _send_json(websocket, send_lock, {"type": "error", "message": str(exc)})
+                    await _drop_dead_transcriber()
                 continue
 
             if message_type == "audio_chunk":
@@ -350,6 +369,7 @@ async def _handle_connection(websocket) -> None:
                     await transcriber.send_audio(base64.b64decode(message.get("audio", "")))
                 except TranscriptionError as exc:
                     await _send_json(websocket, send_lock, {"type": "error", "message": str(exc)})
+                    await _drop_dead_transcriber()
                 continue
 
             if message_type == "audio_end":
@@ -361,6 +381,7 @@ async def _handle_connection(websocket) -> None:
                         await _send_json(
                             websocket, send_lock, {"type": "error", "message": str(exc)}
                         )
+                        await _drop_dead_transcriber()
                 continue
 
             await _send_json(
