@@ -10,7 +10,7 @@ google_apps = false
 linear = false
 atlassian = false
 asana = false
-google_search = false
+google_search = true
 google_developer_knowledge = false
 
 # Context gathering (Phase 2) always allows the current project. The
