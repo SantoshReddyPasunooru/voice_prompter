@@ -3,7 +3,9 @@ import pytest
 from voice_prompter.agents.context_gatherer import build_context_gatherer, build_instruction
 from voice_prompter.tools.safety import AllowList
 
-_INSTRUCTION = build_instruction(browser_enabled=False, notes_enabled=False, github_enabled=False)
+_INSTRUCTION = build_instruction(
+    browser_enabled=False, notes_enabled=False, github_enabled=False, google_search_enabled=False
+)
 
 
 @pytest.fixture
@@ -58,5 +60,18 @@ def test_github_disabled_omits_github_addendum():
 
 
 def test_github_enabled_adds_github_addendum():
-    instruction = build_instruction(browser_enabled=False, notes_enabled=False, github_enabled=True)
+    instruction = build_instruction(
+        browser_enabled=False, notes_enabled=False, github_enabled=True, google_search_enabled=False
+    )
     assert "list_github_issues_and_prs_tool" in instruction
+
+
+def test_google_search_disabled_omits_google_search_addendum():
+    assert "google_search" not in _INSTRUCTION
+
+
+def test_google_search_enabled_adds_google_search_addendum():
+    instruction = build_instruction(
+        browser_enabled=False, notes_enabled=False, github_enabled=False, google_search_enabled=True
+    )
+    assert "google_search" in instruction

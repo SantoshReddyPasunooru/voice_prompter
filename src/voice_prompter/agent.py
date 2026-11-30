@@ -26,6 +26,7 @@ root_agent = build_pipeline(
     browser_deny_list=_settings.browser_deny_list,
     notes_enabled=_settings.notes_enabled,
     github_enabled=_settings.integrations["github"],
+    google_search_enabled=_settings.integrations["google_search"],
     memory_enabled=_settings.memory_enabled,
 )
 context_gatherer = get_sub_agent(root_agent, "context_gatherer")

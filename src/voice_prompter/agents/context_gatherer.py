@@ -86,6 +86,14 @@ request references "the open issues", "my PRs", "what's in the backlog", \
 or similar — not for every request.
 """
 
+_GOOGLE_SEARCH_ADDENDUM = """
+- google_search: searches the live web, grounding your answer in current \
+results. Use this for anything that depends on real-world information your \
+project files/tools can't answer — a library's current API, a recent \
+event, documentation for something external to this project. Don't use it \
+for anything answerable from the project itself.
+"""
+
 _RULES_AND_OUTPUT = """
 ## Rules
 
@@ -120,7 +128,13 @@ context budget for another agent, not a full report.
 """
 
 
-def build_instruction(*, browser_enabled: bool, notes_enabled: bool, github_enabled: bool) -> str:
+def build_instruction(
+    *,
+    browser_enabled: bool,
+    notes_enabled: bool,
+    github_enabled: bool,
+    google_search_enabled: bool,
+) -> str:
     parts = [_BASE_INSTRUCTION]
     if browser_enabled:
         parts.append(_BROWSER_ADDENDUM)
@@ -128,6 +142,8 @@ def build_instruction(*, browser_enabled: bool, notes_enabled: bool, github_enab
         parts.append(_NOTES_ADDENDUM)
     if github_enabled:
         parts.append(_GITHUB_ADDENDUM)
+    if google_search_enabled:
+        parts.append(_GOOGLE_SEARCH_ADDENDUM)
     parts.append(_RULES_AND_OUTPUT)
     return "".join(parts)
 
@@ -140,22 +156,25 @@ def build_context_gatherer(
     browser_tools: list[Callable] | None = None,
     notes_tools: list[Callable] | None = None,
     github_tools: list[Callable] | None = None,
+    google_search_tools: list[ToolUnion] | None = None,
 ) -> LlmAgent:
     """Builds the context_gatherer LlmAgent, bound to `allow_list`.
 
     `extra_toolsets` (e.g. the read-only filesystem MCP toolset) are only
     needed when extra_roots beyond the project are configured.
-    `browser_tools`/`notes_tools`/`github_tools` (see tools/browser_tabs.py,
-    tools/notes.py, tools/github.py) are only passed when those opt-in
-    sources are enabled — their presence also drives which instruction
-    addenda get included, so the model is never told about a tool it
-    doesn't actually have.
+    `browser_tools`/`notes_tools`/`github_tools`/`google_search_tools` (see
+    tools/browser_tabs.py, tools/notes.py, tools/github.py,
+    tools/web_search.py) are only passed when those opt-in sources are
+    enabled — their presence also drives which instruction addenda get
+    included, so the model is never told about a tool it doesn't actually
+    have.
     """
     tools: list[ToolUnion] = [
         *build_context_tools(allow_list),
         *(browser_tools or []),
         *(notes_tools or []),
         *(github_tools or []),
+        *(google_search_tools or []),
         *(extra_toolsets or []),
     ]
     return LlmAgent(
@@ -163,13 +182,15 @@ def build_context_gatherer(
         model=resolve_model(model_name),
         description=(
             "Reads only the project files (and, if enabled, open browser tabs, "
-            "Apple Notes, and GitHub issues/PRs) relevant to the user's "
-            "request and writes a compact context bundle for the reprompter."
+            "Apple Notes, GitHub issues/PRs, and live web search) relevant to "
+            "the user's request and writes a compact context bundle for the "
+            "reprompter."
         ),
         instruction=build_instruction(
             browser_enabled=bool(browser_tools),
             notes_enabled=bool(notes_tools),
             github_enabled=bool(github_tools),
+            google_search_enabled=bool(google_search_tools),
         ),
         tools=tools,
         output_key="context_bundle",

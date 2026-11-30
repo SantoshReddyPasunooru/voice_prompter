@@ -169,6 +169,36 @@ def test_github_enabled_gives_reprompter_a_recovery_path(allow_list):
     assert len(reprompter.tools) == 1
 
 
+def test_google_search_enabled_adds_one_tool_to_context_gatherer(allow_list):
+    pipeline = build_pipeline("gemini-3.1-flash-lite", allow_list, google_search_enabled=True)
+    context_gatherer = get_sub_agent(pipeline, "context_gatherer")
+    assert len(context_gatherer.tools) == 4 + 1
+
+
+def test_google_search_enabled_gives_clarifier_a_recovery_path(allow_list):
+    pipeline = build_pipeline("gemini-3.1-flash-lite", allow_list, google_search_enabled=True)
+    clarifier = get_sub_agent(pipeline, "clarifier")
+    assert len(clarifier.tools) == 1 + 1  # request_input + google_search
+
+
+def test_google_search_enabled_gives_reprompter_a_recovery_path(allow_list):
+    pipeline = build_pipeline("gemini-3.1-flash-lite", allow_list, google_search_enabled=True)
+    reprompter = get_sub_agent(pipeline, "reprompter")
+    assert len(reprompter.tools) == 1
+
+
+def test_google_search_tool_bypasses_the_multi_tools_limit(allow_list):
+    # Required for it to coexist with the other custom function tools these
+    # agents already have -- ADK's built-in tools don't mix with custom
+    # ones by default.
+    pipeline = build_pipeline("gemini-3.1-flash-lite", allow_list, google_search_enabled=True)
+    context_gatherer = get_sub_agent(pipeline, "context_gatherer")
+    search_tool = next(
+        t for t in context_gatherer.tools if getattr(t, "name", "") == "google_search"
+    )
+    assert search_tool.bypass_multi_tools_limit is True
+
+
 def test_context_gatherer_clarifier_reprompter_share_browser_and_notes_tools(allow_list):
     # Not just "same count" -- the exact same tool callables, so enabling
     # one of these never has to be wired into three places separately.
