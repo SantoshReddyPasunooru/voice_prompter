@@ -6,6 +6,7 @@
 
 const { app, BrowserWindow, globalShortcut, session, ipcMain, clipboard } = require("electron");
 const { spawn } = require("node:child_process");
+const fs = require("node:fs");
 const path = require("node:path");
 const util = require("node:util");
 
@@ -44,7 +45,37 @@ let hotkeyIsDown = false;
 let lastOpenKeyDownAt = 0;
 let backendProcess = null;
 
-const REPO_ROOT = path.join(__dirname, "..", "..");
+// In dev, `__dirname` is inside the real repo checkout (desktop/electron/),
+// so climbing two levels up finds it. Packaged by electron-builder,
+// `__dirname` instead points into the app bundle's own Resources/app.asar
+// -- nothing meaningful is two levels up from there, since the Python
+// backend was never bundled into the app (that's real future work, not
+// part of this unsigned-local-build pass). For now the packaged app still
+// depends on the actual voice_prompter git checkout existing on disk,
+// `uv sync`'d, at this known location -- VP_REPO_ROOT overrides it if
+// that's ever not true (a different checkout path, another machine).
+const REPO_ROOT = app.isPackaged
+  ? process.env.VP_REPO_ROOT || path.join(app.getPath("home"), "Developer", "voice_prompter")
+  : path.join(__dirname, "..", "..");
+
+// GUI-launched apps on macOS get launchd's own minimal PATH
+// (/usr/bin:/bin:/usr/sbin:/sbin), not the full PATH a login shell builds
+// from .zshrc/.zprofile -- confirmed live, `uv` here lives in
+// /opt/homebrew/bin, well outside that default. A bare "uv" would spawn
+// successfully in dev (started from a terminal that already has the right
+// PATH) and then silently fail to even launch once packaged. Resolving an
+// absolute path up front removes that platform difference entirely.
+function resolveUvPath() {
+  const home = app.getPath("home");
+  const candidates = [
+    "/opt/homebrew/bin/uv",
+    "/usr/local/bin/uv",
+    path.join(home, ".cargo", "bin", "uv"),
+    path.join(home, ".local", "bin", "uv"),
+  ];
+  const found = candidates.find((candidate) => fs.existsSync(candidate));
+  return found || "uv"; // fall back to a plain PATH lookup if none of these match
+}
 
 function startBackend() {
   // `uv run` rather than invoking python directly -- matches how the
@@ -58,9 +89,24 @@ function startBackend() {
   // spoken-question style; the CLI keeps its own default ("options")
   // untouched, since this only affects this specific child process's
   // environment, not the user's shell.
-  backendProcess = spawn("uv", ["run", "voice-prompter-server"], {
+  //
+  // PATH is extended (not just the uv binary resolved by absolute path)
+  // as defense in depth -- uv's own internal process launches should see
+  // the same common bin directories a real shell would offer, not just
+  // whatever launchd gave this GUI app.
+  const extraBinDirs = [
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+    path.join(app.getPath("home"), ".cargo", "bin"),
+    path.join(app.getPath("home"), ".local", "bin"),
+  ];
+  const mergedPath = [...extraBinDirs, ...(process.env.PATH || "").split(path.delimiter)].join(
+    path.delimiter
+  );
+
+  backendProcess = spawn(resolveUvPath(), ["run", "voice-prompter-server"], {
     cwd: REPO_ROOT,
-    env: { ...process.env, VP_CLARIFIER_STYLE: "voice" },
+    env: { ...process.env, PATH: mergedPath, VP_CLARIFIER_STYLE: "voice" },
   });
 
   backendProcess.stdout.on("data", (data) => {

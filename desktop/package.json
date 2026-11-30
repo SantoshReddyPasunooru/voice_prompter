@@ -10,17 +10,38 @@
     "dev:electron": "wait-on tcp:5173 && cross-env VITE_DEV_SERVER_URL=http://localhost:5173 electron .",
     "dev": "concurrently -k \"npm:dev:renderer\" \"npm:dev:electron\"",
     "build:renderer": "vite build",
-    "start": "electron ."
+    "start": "electron .",
+    "dist:mac": "npm run build:renderer && electron-builder --mac --publish=never"
   },
   "devDependencies": {
     "concurrently": "^9.1.0",
     "cross-env": "^7.0.3",
     "electron": "^45.5.0",
+    "electron-builder": "^26.0.12",
     "vite": "^8.4.0",
     "wait-on": "^8.0.1"
   },
   "dependencies": {
     "node-global-key-listener": "^0.3.0",
     "three": "^0.187.0"
+  },
+  "build": {
+    "appId": "com.santoshreddypasunooru.voiceprompter",
+    "productName": "Voice Prompter",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "electron/**/*",
+      "dist/**/*",
+      "package.json",
+      "!**/*.map"
+    ],
+    "mac": {
+      "category": "public.app-category.productivity",
+      "target": "dmg",
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false
+    }
   }
 }
