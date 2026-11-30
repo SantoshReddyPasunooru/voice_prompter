@@ -33,17 +33,38 @@ canvas {
   transition: color 0.3s ease;
 }
 
-/* Connectivity status ("reconnecting") isn't conversational content the
-   way a caption is -- it's a property of the app itself, so it takes
-   over the existing state-label slot (same badge the user already reads
-   as "what's happening") instead of adding a second floating line of
-   text elsewhere on the screen. The pulse is what reads as "transient,
-   still working on it" rather than a steady color change implying
-   something is simply broken. */
+/* Connectivity status ("reconnecting"), and any one-off warning/error
+   notice (a failed request, "didn't catch anything"), aren't
+   conversational content the way a caption is -- all three take over
+   this existing state-label slot (same badge the user already reads as
+   "what's happening") instead of adding a second floating line of text
+   elsewhere on the screen. The pulse is what reads as "pay attention to
+   this" rather than a steady color change blending into the background. */
+#state-label.warning,
+#state-label.error {
+  animation: state-label-pulse 1.6s ease-in-out infinite;
+}
+
 #state-label.warning {
   color: #ffd54a;
   text-shadow: 0 0 12px rgba(255, 213, 74, 0.65);
-  animation: state-label-pulse 1.6s ease-in-out infinite;
+}
+
+#state-label.error {
+  color: #ff6b6b;
+  text-shadow: 0 0 12px rgba(255, 107, 107, 0.65);
+}
+
+/* A single state word ("RECONNECTING") reads fine at the label's own
+   wide 0.4em letter-spacing; a full sentence ("could not access the
+   microphone") needs it tightened way down to fit without turning into
+   an illegibly wide or badly wrapped mess -- same tradeoff #hint already
+   makes for its own, always-long text. */
+#state-label.long-text {
+  letter-spacing: 0.06em;
+  max-width: 85vw;
+  white-space: normal;
+  line-height: 1.5;
 }
 
 @keyframes state-label-pulse {
@@ -89,34 +110,5 @@ canvas {
   pointer-events: none;
   user-select: none;
   white-space: pre-wrap;
-}
-
-/* A genuine warning/error about the last thing the user did (mic
-   failure, no speech caught, a pipeline error) still belongs in the
-   caption slot -- it's a reply to what just happened, unlike bare
-   connectivity status above. Styled as a small pill rather than plain
-   floating text so it reads as a deliberate status chip, not debug
-   output: a tinted background and matching border give it the same kind
-   of visual weight #state-label's own glow already has, just shaped
-   differently since this is a sentence, not a single word. */
-#caption.warning,
-#caption.error {
-  display: inline-block;
-  padding: 8px 18px;
-  border-radius: 999px;
-  font-size: 12px;
-  text-shadow: none;
-}
-
-#caption.warning {
-  color: #ffd54a;
-  background: rgba(255, 213, 74, 0.12);
-  border: 1px solid rgba(255, 213, 74, 0.4);
-}
-
-#caption.error {
-  color: #ff8a8a;
-  background: rgba(255, 107, 107, 0.12);
-  border: 1px solid rgba(255, 107, 107, 0.4);
 }
 

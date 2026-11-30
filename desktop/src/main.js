@@ -47,14 +47,31 @@ const field = createParticleField();
 scene.add(field.points);
 
 let currentState = "idle";
+
+// Connectivity loss is the one status that should keep overriding the
+// label through any number of state changes underneath it (field.setState
+// still runs, so the particles stay live -- only the *label text* holds
+// on "reconnecting" until the connection genuinely comes back). A one-off
+// notice (an error, "didn't catch anything") is different: it's a verdict
+// on what just happened, not an ongoing condition, so the next real state
+// transition should simply overwrite it rather than being blocked by it.
+let connectionStatusActive = false;
+
 function setState(state) {
+  if (connectionStatusActive) {
+    currentState = state;
+    field.setState(state);
+    return;
+  }
   if (state === currentState) return;
   currentState = state;
   field.setState(state);
-  // A reconnect attempt mid-state takes over this same label (see
-  // setConnectionStatus below) -- don't fight it by writing the normal
-  // state text underneath while that's showing.
-  if (!stateLabel.classList.contains("warning")) stateLabel.textContent = state;
+  clearStatusOverride();
+  stateLabel.textContent = state;
+}
+
+function clearStatusOverride() {
+  stateLabel.classList.remove("warning", "error", "long-text");
 }
 
 // Connectivity status ("backend disconnected -- reconnecting") isn't
@@ -63,23 +80,34 @@ function setState(state) {
 // floating line of text elsewhere on screen. Restores the real current
 // state once reconnected.
 function setConnectionStatus(connected) {
+  connectionStatusActive = !connected;
+  clearStatusOverride();
   if (!connected) {
     stateLabel.textContent = "reconnecting";
     stateLabel.classList.add("warning");
-  } else if (stateLabel.classList.contains("warning")) {
-    stateLabel.classList.remove("warning");
+  } else {
     stateLabel.textContent = currentState;
   }
 }
 
-// kind selects a color/shape via CSS class (style.css) -- "warning"
-// (yellow pill, e.g. "didn't catch anything") or "error" (red pill, e.g.
-// a failed request), defaulting to the normal caption style for
-// everything else (conversational content: questions, final prompts).
-function setCaption(text, kind = "normal") {
+// Short words ("RECONNECTING") read fine at the state label's own wide
+// letter-spacing; a full sentence ("could not access the microphone")
+// needs it tightened way down to fit without wrapping into a mess --
+// same tradeoff #hint already makes for its own, always-long text.
+const LONG_STATUS_LABEL_CHARS = 16;
+
+// A warning or error is also a status, not conversational content -- same
+// reasoning and same label takeover as setConnectionStatus above, just
+// triggered by what just happened rather than by the connection itself.
+function setStatusLabel(text, kind) {
+  clearStatusOverride();
+  stateLabel.textContent = text;
+  stateLabel.classList.add(kind);
+  if (text.length > LONG_STATUS_LABEL_CHARS) stateLabel.classList.add("long-text");
+}
+
+function setCaption(text) {
   caption.textContent = text;
-  caption.classList.toggle("warning", kind === "warning");
-  caption.classList.toggle("error", kind === "error");
 }
 
 // Test keys for previewing all four states without any backend or the
@@ -169,7 +197,7 @@ const backend = connectToBackend({
       case "error":
         clearResponseTimeout();
         setState("idle");
-        setCaption(`Error: ${message.message}`, "error");
+        setStatusLabel(message.message, "error");
         awaitingAnswer = false;
         continuousConversation = false;
         break;
@@ -232,8 +260,8 @@ async function beginTurn({ silenceEnabled }) {
     stopCaptureFn = await micCapturePromise;
   } catch (err) {
     console.error("[mic] failed to start capture:", err);
-    setCaption(err instanceof MicrophoneError ? err.message : "Microphone error.", "error");
     setState("idle");
+    setStatusLabel(err instanceof MicrophoneError ? err.message : "microphone error", "error");
     micCapturePromise = null;
     continuousConversation = false;
     return;
@@ -254,9 +282,9 @@ async function endTurn() {
   responseTimeoutId = setTimeout(() => {
     responseTimeoutId = null;
     if (currentState !== "thinking") return; // a real reply already arrived
-    setCaption("(didn't catch anything -- try again)", "warning");
     continuousConversation = false;
     setState("idle");
+    setStatusLabel("didn't catch anything", "warning");
   }, RESPONSE_TIMEOUT_MS);
 }
 
