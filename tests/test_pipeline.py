@@ -66,6 +66,19 @@ def test_find_sub_agent_returns_agent_when_present(allow_list):
     assert find_sub_agent(pipeline, "clarifier") is not None
 
 
+def test_clarifier_style_defaults_to_options(allow_list):
+    pipeline = build_pipeline("gemini-3.1-flash-lite", allow_list)
+    clarifier = get_sub_agent(pipeline, "clarifier")
+    assert "lettered options" in clarifier.instruction
+
+
+def test_clarifier_style_voice_reaches_the_clarifier_agent(allow_list):
+    pipeline = build_pipeline("gemini-3.1-flash-lite", allow_list, clarifier_style="voice")
+    clarifier = get_sub_agent(pipeline, "clarifier")
+    assert "exactly one plain, open-ended question" in clarifier.instruction
+    assert "a)" not in clarifier.instruction
+
+
 def test_browser_disabled_by_default_context_gatherer_has_four_tools(allow_list):
     pipeline = build_pipeline("gemini-3.1-flash-lite", allow_list)
     context_gatherer = get_sub_agent(pipeline, "context_gatherer")

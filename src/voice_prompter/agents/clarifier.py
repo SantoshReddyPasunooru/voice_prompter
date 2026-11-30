@@ -69,24 +69,7 @@ stated requirement, or anything you could reasonably assume. Those become \
 assumptions in the final prompt instead; that's the reprompter's job, not \
 yours.
 
-## How to ask
-
-Call the request_input tool with response_schema={"type": "string"} (free \
-text) and a message containing up to 3 numbered questions, each with 2-4 \
-lettered options and a clearly marked recommended default, e.g.:
-
-    1. Which auth service do you mean?
-       a) auth_service.py (recommended)
-       b) legacy_auth.py
-
-The user may answer briefly ("a", "the first one", "skip", "use the \
-defaults") — interpret their answer sensibly rather than requiring an \
-exact match to an option's wording.
-
-You get at most 2 rounds of questions total (i.e. you may call \
-request_input at most twice in this turn). After that, or as soon as the \
-user says something like "skip" or "just go", stop asking — unresolved \
-items become assumptions in the final prompt instead of blocking it.
+__HOW_TO_ASK__
 
 ## Output
 
@@ -113,9 +96,60 @@ _MODE_ADDENDA = {
 
 VALID_MODES = ("auto", "always")
 
+# "How to ask" is orthogonal to "when to ask" (_MODE_ADDENDA above): mode
+# decides whether a question gets asked at all, style decides how it's
+# phrased once the clarifier has decided to ask one. "options" is the
+# original Phase 6 keyboard-friendly style (numbered questions, lettered
+# choices, a marked default); "voice" is Phase 14's: a single plain
+# question, phrased the way a person would actually ask it out loud, with
+# no multiple-choice card and no "recommended" framing — because there is
+# no human reading a list of options here, only one listening to a
+# question and giving a free-form spoken answer.
+_HOW_TO_ASK = {
+    "options": """\
+## How to ask
 
-def build_instruction(mode: str = "auto") -> str:
-    """Returns the full clarifier instruction for the given mode.
+Call the request_input tool with response_schema={"type": "string"} (free \
+text) and a message containing up to 3 numbered questions, each with 2-4 \
+lettered options and a clearly marked recommended default, e.g.:
+
+    1. Which auth service do you mean?
+       a) auth_service.py (recommended)
+       b) legacy_auth.py
+
+The user may answer briefly ("a", "the first one", "skip", "use the \
+defaults") — interpret their answer sensibly rather than requiring an \
+exact match to an option's wording.
+
+You get at most 2 rounds of questions total (i.e. you may call \
+request_input at most twice in this turn). After that, or as soon as the \
+user says something like "skip" or "just go", stop asking — unresolved \
+items become assumptions in the final prompt instead of blocking it.\
+""",
+    "voice": """\
+## How to ask
+
+Call the request_input tool with response_schema={"type": "string"} (free \
+text) and a message containing exactly one plain, open-ended question — \
+no numbered list, no lettered options, no "recommended" marker. This gets \
+spoken aloud to someone listening, not displayed as a form for someone to \
+fill in — ask it the way a person would actually say it, e.g.:
+
+    Which auth service do you mean — auth_service.py or legacy_auth.py?
+
+Whatever the user says back is the final answer, full stop — there is no \
+fixed set of options to match it against, so don't ask them to pick from \
+a list or treat an unexpected phrasing as invalid. If their answer is \
+still genuinely unclear, you may ask one more follow-up (still a single \
+plain question) — up to 2 rounds total, same cap as the other style.\
+""",
+}
+
+VALID_STYLES = ("options", "voice")
+
+
+def build_instruction(mode: str = "auto", style: str = "options") -> str:
+    """Returns the full clarifier instruction for the given mode and style.
 
     "off" is not a valid instruction mode — when clarification_mode is
     "off", the clarifier is omitted from the pipeline entirely (see
@@ -123,12 +157,16 @@ def build_instruction(mode: str = "auto") -> str:
     """
     if mode not in _MODE_ADDENDA:
         raise ValueError(f"Unknown mode {mode!r}; choose one of {VALID_MODES}")
-    return f"{_BASE_INSTRUCTION}\n## Mode\n\n{_MODE_ADDENDA[mode]}\n"
+    if style not in _HOW_TO_ASK:
+        raise ValueError(f"Unknown style {style!r}; choose one of {VALID_STYLES}")
+    instruction = _BASE_INSTRUCTION.replace("__HOW_TO_ASK__", _HOW_TO_ASK[style])
+    return f"{instruction}\n## Mode\n\n{_MODE_ADDENDA[mode]}\n"
 
 
 def build_clarifier(
     mode: str = "auto",
     *,
+    style: str = "options",
     model_name: str = DEFAULT_MODEL,
     memory_enabled: bool = False,
     browser_tools: list[Callable] | None = None,
@@ -140,6 +178,12 @@ def build_clarifier(
     — the roadmap calls this out explicitly ("a short decision, not long
     writing"), so it doesn't follow whatever heavier model VP_MODEL picks
     for context_gatherer/reprompter's actual reasoning work.
+
+    `style` ("options", the CLI's Phase 6 default, or "voice", Phase 14's):
+    orthogonal to `mode` — mode decides whether to ask at all, style
+    decides how the question is phrased once it's decided to ask one. The
+    CLI's keyboard/lettered-options behavior is completely unaffected by
+    leaving this at its default.
 
     `memory_enabled` adds ADK's preload_memory tool, which runs
     automatically (the model never calls it) before every turn and injects
@@ -166,7 +210,7 @@ def build_clarifier(
             "Asks up to 3 short clarifying questions when a request is "
             "genuinely ambiguous, or stays out of the way when it's clear."
         ),
-        instruction=build_instruction(mode),
+        instruction=build_instruction(mode, style),
         tools=tools,
         output_key="clarifications",
     )

@@ -42,8 +42,17 @@ function startBackend() {
   // `uv run` rather than invoking python directly -- matches how the
   // backend is run everywhere else in this repo (tests, the CLI), so it
   // picks up the same locked dependency environment and .env.
+  //
+  // VP_CLARIFIER_STYLE=voice: the backend reads its settings from the
+  // environment at process start (agent.py builds the pipeline at import
+  // time), so this has to be set here, before the process exists, not
+  // mutated afterward. The desktop app always wants Phase 14's plain
+  // spoken-question style; the CLI keeps its own default ("options")
+  // untouched, since this only affects this specific child process's
+  // environment, not the user's shell.
   backendProcess = spawn("uv", ["run", "voice-prompter-server"], {
     cwd: REPO_ROOT,
+    env: { ...process.env, VP_CLARIFIER_STYLE: "voice" },
   });
 
   backendProcess.stdout.on("data", (data) => {

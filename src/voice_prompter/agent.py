@@ -21,6 +21,7 @@ root_agent = build_pipeline(
     _allow_list,
     mode=DEFAULT_MODE,
     clarification_mode=_settings.clarification_mode,
+    clarifier_style=_settings.clarifier_style,
     browser_enabled=_settings.browser_enabled,
     browser_deny_list=_settings.browser_deny_list,
     notes_enabled=_settings.notes_enabled,

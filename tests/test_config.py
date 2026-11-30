@@ -162,6 +162,53 @@ def test_clarification_mode_unknown_toml_key_raises(toml_project):
         assert "bogus_key" in str(exc)
 
 
+def test_clarifier_style_defaults_to_options(toml_project):
+    settings = config.load_settings(project_root=toml_project())
+    assert settings.clarifier_style == "options"
+    assert settings.clarifier_style == config.DEFAULT_CLARIFIER_STYLE
+
+
+def test_clarifier_style_env_var_overrides_toml(monkeypatch, toml_project, tmp_path):
+    monkeypatch.setenv("VP_CLARIFIER_STYLE", "voice")
+    scope = tmp_path / "proj"
+    scope.mkdir()
+    (scope / "voice_prompter.toml").write_text('[clarification]\nstyle = "options"\n')
+    settings = config.load_settings(project_root=toml_project(), scope_root=scope)
+    assert settings.clarifier_style == "voice"
+
+
+def test_clarifier_style_invalid_env_var_raises(monkeypatch, toml_project):
+    monkeypatch.setenv("VP_CLARIFIER_STYLE", "sometimes")
+    try:
+        config.load_settings(project_root=toml_project())
+        raise AssertionError("expected ConfigError")
+    except config.ConfigError as exc:
+        assert "sometimes" in str(exc)
+
+
+def test_clarifier_style_per_project_toml_override(tmp_path):
+    project_root = tmp_path / "voice_prompter"
+    project_root.mkdir()
+    (project_root / "pyproject.toml").write_text('[project]\nname = "tmp"\n')
+    (project_root / "voice_prompter.toml").write_text('[clarification]\nstyle = "options"\n')
+
+    scope = tmp_path / "target_project"
+    scope.mkdir()
+    (scope / "voice_prompter.toml").write_text('[clarification]\nstyle = "voice"\n')
+
+    settings = config.load_settings(project_root=project_root, scope_root=scope)
+    assert settings.clarifier_style == "voice"
+
+
+def test_clarification_mode_and_style_are_independent(monkeypatch, toml_project):
+    # mode and style live in the same [clarification] toml section but are
+    # genuinely orthogonal settings -- setting one shouldn't affect the other.
+    root = toml_project('[clarification]\nmode = "always"\nstyle = "voice"\n')
+    settings = config.load_settings(project_root=root)
+    assert settings.clarification_mode == "always"
+    assert settings.clarifier_style == "voice"
+
+
 def test_browser_enabled_by_default(toml_project):
     settings = config.load_settings(project_root=toml_project())
     assert settings.browser_enabled is True

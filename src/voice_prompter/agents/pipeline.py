@@ -30,7 +30,11 @@ from google.adk.agents import LlmAgent, SequentialAgent
 from voice_prompter.agents.clarifier import build_clarifier
 from voice_prompter.agents.context_gatherer import build_context_gatherer
 from voice_prompter.agents.reprompter import DEFAULT_MODE, build_reprompter
-from voice_prompter.config import DEFAULT_BROWSER_DENY_LIST, DEFAULT_CLARIFICATION_MODE
+from voice_prompter.config import (
+    DEFAULT_BROWSER_DENY_LIST,
+    DEFAULT_CLARIFICATION_MODE,
+    DEFAULT_CLARIFIER_STYLE,
+)
 from voice_prompter.tools.browser_tabs import build_browser_tools
 from voice_prompter.tools.notes import build_notes_tools
 from voice_prompter.tools.safety import AllowList
@@ -44,12 +48,17 @@ def build_pipeline(
     *,
     mode: str = DEFAULT_MODE,
     clarification_mode: str = DEFAULT_CLARIFICATION_MODE,
+    clarifier_style: str = DEFAULT_CLARIFIER_STYLE,
     browser_enabled: bool = False,
     browser_deny_list: tuple[str, ...] = DEFAULT_BROWSER_DENY_LIST,
     notes_enabled: bool = False,
     memory_enabled: bool = False,
 ) -> SequentialAgent:
     """Builds the context_gatherer -> [clarifier] -> reprompter pipeline.
+
+    clarifier_style ("options", the CLI default, or "voice", Phase 14's) is
+    orthogonal to clarification_mode -- mode decides whether to ask at all,
+    style decides how the question is phrased once it's decided to ask.
 
     browser_enabled/notes_enabled gate the Phase 7 context-source tools
     (tools/browser_tabs.py, tools/notes.py); both default to False here
@@ -82,6 +91,7 @@ def build_pipeline(
         sub_agents.append(
             build_clarifier(
                 clarification_mode,
+                style=clarifier_style,
                 memory_enabled=memory_enabled,
                 browser_tools=browser_tools,
                 notes_tools=notes_tools,

@@ -27,7 +27,7 @@ _KNOWN_INTEGRATIONS = frozenset(
 )
 
 _KNOWN_CONTEXT_KEYS = frozenset({"extra_roots"})
-_KNOWN_CLARIFICATION_KEYS = frozenset({"mode"})
+_KNOWN_CLARIFICATION_KEYS = frozenset({"mode", "style"})
 _KNOWN_BROWSER_KEYS = frozenset({"enabled", "deny_list"})
 _KNOWN_NOTES_KEYS = frozenset({"enabled"})
 _KNOWN_MEMORY_KEYS = frozenset({"enabled"})
@@ -35,6 +35,12 @@ _KNOWN_MEMORY_KEYS = frozenset({"enabled"})
 DEFAULT_MODEL = "gemini-3.1-flash-lite"
 VALID_CLARIFICATION_MODES = frozenset({"off", "auto", "always"})
 DEFAULT_CLARIFICATION_MODE = "auto"
+# "options" is the CLI's Phase 6 keyboard-friendly style (lettered choices,
+# a marked recommended default); "voice" is Phase 14's: a single plain
+# spoken question, no multiple-choice card. Orthogonal to mode (which
+# decides whether to ask at all) -- this decides how, once it's asking.
+VALID_CLARIFIER_STYLES = frozenset({"options", "voice"})
+DEFAULT_CLARIFIER_STYLE = "options"
 
 # Illustrative defaults for sites list_open_tabs/read_tab_text never touch
 # (banking, email, password managers) — extend via [browser] deny_list in
@@ -81,6 +87,7 @@ class Settings:
     project_root: Path = _PROJECT_ROOT
     context_roots: tuple[str, ...] = field(default_factory=tuple)
     clarification_mode: str = DEFAULT_CLARIFICATION_MODE
+    clarifier_style: str = DEFAULT_CLARIFIER_STYLE
     browser_enabled: bool = True
     browser_deny_list: tuple[str, ...] = field(default_factory=lambda: DEFAULT_BROWSER_DENY_LIST)
     notes_enabled: bool = False
@@ -169,6 +176,46 @@ def _load_clarification_mode(project_root: Path, scope_root: Path) -> str:
     return DEFAULT_CLARIFICATION_MODE
 
 
+def _load_clarifier_style(project_root: Path, scope_root: Path) -> str:
+    """VP_CLARIFIER_STYLE env var > "[clarification] style" in the target
+    project's own voice_prompter.toml (per-project override, checked
+    first) > the same key in voice_prompter's own voice_prompter.toml
+    (global default) > DEFAULT_CLARIFIER_STYLE. Same [clarification]
+    section as mode, same precedence order, just a different key — the
+    unknown-key check in _load_clarification_mode already covers "style"
+    via _KNOWN_CLARIFICATION_KEYS, so this function doesn't repeat it."""
+    env_value = os.environ.get("VP_CLARIFIER_STYLE")
+    if env_value:
+        if env_value not in VALID_CLARIFIER_STYLES:
+            raise ConfigError(
+                f"Invalid VP_CLARIFIER_STYLE={env_value!r}; "
+                f"choose one of {sorted(VALID_CLARIFIER_STYLES)}"
+            )
+        return env_value
+
+    seen_roots: list[Path] = []
+    for candidate_root in (scope_root, project_root):
+        if candidate_root in seen_roots:
+            continue
+        seen_roots.append(candidate_root)
+        toml_path = candidate_root / "voice_prompter.toml"
+        if not toml_path.is_file():
+            continue
+        data = tomllib.loads(toml_path.read_text())
+        raw = data.get("clarification", {})
+        style = raw.get("style")
+        if style is None:
+            continue
+        if style not in VALID_CLARIFIER_STYLES:
+            raise ConfigError(
+                f"Invalid clarifier style {style!r} in {toml_path}; "
+                f"choose one of {sorted(VALID_CLARIFIER_STYLES)}"
+            )
+        return style
+
+    return DEFAULT_CLARIFIER_STYLE
+
+
 def _load_toml_table(
     project_root: Path, scope_root: Path, section: str, known_keys: frozenset[str]
 ) -> dict:
@@ -228,6 +275,7 @@ def load_settings(project_root: Path | None = None, scope_root: Path | None = No
         project_root=root,
         context_roots=_load_context_roots(root, scope),
         clarification_mode=_load_clarification_mode(root, scope),
+        clarifier_style=_load_clarifier_style(root, scope),
         browser_enabled=browser_enabled,
         browser_deny_list=browser_deny_list,
         notes_enabled=_load_notes_enabled(root, scope),
