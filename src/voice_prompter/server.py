@@ -72,6 +72,7 @@ import asyncio
 import base64
 import json
 import logging
+from pathlib import Path
 
 import websockets
 
@@ -84,6 +85,20 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
+
+# Unlike the CLI (one --root per invocation), the desktop app has no
+# single "current project" -- it's one long-running process meant to
+# answer about whatever the user happens to be asking about. Loaded once
+# at import time (same pattern as agent.py's own _settings), not re-read
+# per request: these folders don't change while the backend is running.
+_settings = load_settings()
+
+# Only the top level of each allowed root, not a recursive walk -- enough
+# for the model to recognize "the mind-map project" or "my desktop" by
+# name and navigate there itself with its own tools, without the prompt
+# turning into a full directory dump. Capped per-root so a huge folder
+# (a cluttered ~/Desktop) can't blow up the prompt.
+MAX_ENTRIES_PER_ROOT = 40
 
 # Spoken in place of the full final_prompt text -- see the module docstring
 # for why. Kept short and fixed rather than templated, since there's
@@ -162,6 +177,36 @@ async def _send_json(websocket, send_lock: asyncio.Lock, payload: dict) -> None:
         await websocket.send(json.dumps(payload))
 
 
+def _context_roots_overview(context_roots: tuple[str, ...]) -> str:
+    """Shallow (one level deep) listing of what's directly inside each
+    allowed root -- gives context_gatherer enough of a map to recognize a
+    spoken reference like "the mind-map project" or "my desktop" and go
+    look there itself, without the user having to speak an exact path the
+    way the CLI's --root flag lets them type one."""
+    lines = []
+    for root in context_roots:
+        path = Path(root).expanduser()
+        try:
+            entries = sorted(p.name for p in path.iterdir() if not p.name.startswith("."))
+        except OSError:
+            continue
+        if not entries:
+            continue
+        shown = entries[:MAX_ENTRIES_PER_ROOT]
+        suffix = f", +{len(entries) - len(shown)} more" if len(entries) > len(shown) else ""
+        lines.append(f"- {path}: {', '.join(shown)}{suffix}")
+    if not lines:
+        return ""
+    return "Folders you can read from, and what's directly inside each:\n" + "\n".join(lines)
+
+
+def _message_with_context(text: str, context_roots: tuple[str, ...]) -> str:
+    overview = _context_roots_overview(context_roots)
+    if not overview:
+        return text
+    return f"{overview}\n\n{text}"
+
+
 async def _run_pipeline_turn(
     websocket,
     send_lock: asyncio.Lock,
@@ -181,7 +226,8 @@ async def _run_pipeline_turn(
         if is_answer and state.pending is not None:
             result: RunResult = await resume_with_answer(text, state.pending, session_id=session_id)
         else:
-            result = await run_text(text, session_id=session_id)
+            message = _message_with_context(text, _settings.context_roots)
+            result = await run_text(message, session_id=session_id)
     except ConfigError as exc:
         state.pending = None
         await _send_json(websocket, send_lock, {"type": "error", "message": str(exc)})
@@ -331,7 +377,7 @@ async def _handle_connection(websocket) -> None:
 
 
 async def serve(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT) -> None:
-    check_credentials(load_settings().model)
+    check_credentials(_settings.model)
     async with websockets.serve(_handle_connection, host, port, max_size=MAX_MESSAGE_SIZE):
         logger.info("voice_prompter local service listening on ws://%s:%s", host, port)
         await asyncio.Future()  # run forever

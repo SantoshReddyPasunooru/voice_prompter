@@ -13,13 +13,20 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import dataclasses
 import json
 
 import pytest
 
 from voice_prompter.config import ConfigError
 from voice_prompter.runner import PendingClarification, RunResult
-from voice_prompter.server import FINAL_PROMPT_CONFIRMATION, GREETING_TEXT, _handle_connection
+from voice_prompter.server import (
+    FINAL_PROMPT_CONFIRMATION,
+    GREETING_TEXT,
+    _context_roots_overview,
+    _handle_connection,
+    _message_with_context,
+)
 from voice_prompter.speech.live_transcriber import TranscriptionError, TranscriptionEvent
 
 FAKE_AUDIO_B64 = "ZmFrZS13YXYtYnl0ZXM="  # base64 of "fake-wav-bytes"
@@ -36,6 +43,19 @@ def _fake_tts(monkeypatch):
         return FAKE_AUDIO_B64
 
     monkeypatch.setattr("voice_prompter.server._synthesize_base64", fake_synthesize_base64)
+
+
+@pytest.fixture(autouse=True)
+def _no_context_overview(monkeypatch):
+    """Neutralizes the context-roots overview _run_pipeline_turn prepends
+    to every fresh request (see test_context_overview.py-style tests
+    below for that behavior in isolation) -- otherwise nearly every
+    routing test in this file would need updating to account for a prefix
+    unrelated to what it's actually testing. Real content (the module's
+    own _settings.context_roots, read from this machine's actual
+    voice_prompter.toml) would also make those tests environment-
+    dependent, which this avoids entirely."""
+    monkeypatch.setattr("voice_prompter.server._message_with_context", lambda text, roots: text)
 
 
 class _FakeWebSocket:
@@ -569,3 +589,102 @@ async def test_cancel_during_open_turn_discards_the_transcript(monkeypatch, _fak
     # not left open waiting for a redundant "audio_end" that never comes.
     assert fake_transcriber.end_turn_calls == 1
     assert ws.sent == []
+
+
+def test_context_roots_overview_lists_each_roots_top_level_contents(tmp_path):
+    root_a = tmp_path / "desktop"
+    root_a.mkdir()
+    (root_a / "mind-map").mkdir()
+    (root_a / "notes.txt").touch()
+    (root_a / ".hidden").mkdir()  # dotfiles excluded
+
+    root_b = tmp_path / "developer"
+    root_b.mkdir()
+    (root_b / "voice_prompter").mkdir()
+
+    overview = _context_roots_overview((str(root_a), str(root_b)))
+
+    assert str(root_a) in overview
+    assert "mind-map" in overview
+    assert "notes.txt" in overview
+    assert ".hidden" not in overview
+    assert str(root_b) in overview
+    assert "voice_prompter" in overview
+
+
+def test_context_roots_overview_skips_empty_or_missing_roots(tmp_path):
+    empty_root = tmp_path / "empty"
+    empty_root.mkdir()
+    missing_root = tmp_path / "does-not-exist"
+
+    overview = _context_roots_overview((str(empty_root), str(missing_root)))
+
+    assert overview == ""
+
+
+def test_context_roots_overview_caps_entries_per_root(tmp_path):
+    root = tmp_path / "cluttered"
+    root.mkdir()
+    for i in range(50):
+        (root / f"file{i:02d}.txt").touch()
+
+    overview = _context_roots_overview((str(root),))
+
+    assert "+10 more" in overview
+
+
+def test_message_with_context_prepends_overview_when_roots_given(tmp_path):
+    root = tmp_path / "desktop"
+    root.mkdir()
+    (root / "mind-map").mkdir()
+
+    result = _message_with_context("explain the project", (str(root),))
+
+    assert result.endswith("explain the project")
+    assert "mind-map" in result
+
+
+def test_message_with_context_passes_text_through_when_no_overview(tmp_path):
+    missing_root = tmp_path / "does-not-exist"
+
+    result = _message_with_context("explain the project", (str(missing_root),))
+
+    assert result == "explain the project"
+
+
+async def test_fresh_request_is_prefixed_with_context_overview(monkeypatch, _fake_tts, tmp_path):
+    # The one test that deliberately re-enables the real _message_with_context
+    # (overriding the autouse _no_context_overview fixture, which replaced
+    # it with a passthrough) to confirm _run_pipeline_turn actually calls
+    # it for a fresh request. Re-assigns the module attribute back to the
+    # real function this test file imported at module load time, before
+    # any patching happened -- not monkeypatch.undo(), which would also
+    # revert _fake_tts's unrelated patch since both share one monkeypatch
+    # instance for the whole test.
+    root = tmp_path / "desktop"
+    root.mkdir()
+    (root / "mind-map").mkdir()
+    monkeypatch.setattr("voice_prompter.server._message_with_context", _message_with_context)
+    # _settings is a frozen Settings dataclass -- can't mutate context_roots
+    # in place, so swap in a replacement with just that field changed.
+    from voice_prompter import server as server_module
+
+    monkeypatch.setattr(
+        "voice_prompter.server._settings",
+        dataclasses.replace(server_module._settings, context_roots=(str(root),)),
+    )
+
+    seen_texts = []
+
+    async def fake_run_text(text, *, session_id):
+        seen_texts.append(text)
+        return RunResult(final_text="ok")
+
+    monkeypatch.setattr("voice_prompter.server.run_text", fake_run_text)
+
+    ws = _FakeWebSocket([{"type": "request", "text": "explain the project", "session_id": "s1"}])
+    await _handle_connection(ws)
+
+    assert len(seen_texts) == 1
+    assert "mind-map" in seen_texts[0]
+    assert seen_texts[0].endswith("explain the project")

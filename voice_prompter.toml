@@ -13,7 +13,11 @@ asana = false
 google_search = false
 google_developer_knowledge = false
 
-# Context gathering (Phase 2) always allows the current project. Add more
-# folders the context_gatherer may read from, e.g.:
-# [context]
-# extra_roots = ["~/projects", "~/notes"]
+# Context gathering (Phase 2) always allows the current project. The
+# desktop app's backend has no project of its own -- Electron spawns it
+# from voice_prompter's own repo (see desktop/electron/main.cjs), so
+# without these, context_gatherer can only ever see voice_prompter itself,
+# not any real project asked about by voice. Add more folders it may read
+# from here as needed.
+[context]
+extra_roots = ["~/Desktop", "~/Developer"]
