@@ -12,6 +12,7 @@ messages.
   client -> server:
     {"type": "request",    "text": str, "session_id": str}
     {"type": "answer",     "text": str, "session_id": str}
+    {"type": "greet",      "session_id": str}
     {"type": "audio_start", "session_id": str}
     {"type": "audio_chunk", "audio": str, "session_id": str}
     {"type": "audio_end",   "session_id": str}
@@ -22,9 +23,16 @@ messages.
 
   server -> client:
     {"type": "thinking"}
+    {"type": "greeting", "text": str, "audio": str | null}
     {"type": "question", "text": str, "audio": str | null}
     {"type": "final_prompt", "text": str, "audio": str | null}
     {"type": "error", "message": str}
+
+"greet" is the double-tap-to-open flow's opener (main.js): the client
+sends it right after showing the window, the server replies with a fixed
+greeting ("Hey, what's up?") synthesized once and cached module-wide --
+it never changes, so there's no reason to pay for a fresh TTS call every
+time someone opens the app.
 
 "audio", when present, is base64-encoded WAV bytes (see tts.py) -- null if
 speech synthesis failed, so a TTS hiccup degrades to text-only instead of
@@ -74,6 +82,17 @@ DEFAULT_PORT = 8765
 # actual deliverable.
 FINAL_PROMPT_CONFIRMATION = "Done. I've put your prompt together and copied it to the clipboard."
 
+# The double-tap-to-open flow's opener -- fixed and short, same reasoning
+# as FINAL_PROMPT_CONFIRMATION above.
+GREETING_TEXT = "Hey, what's up?"
+
+# Synthesized once, lazily, and reused for every "greet" message on every
+# connection -- the phrase never changes, so repeating the TTS call would
+# just be wasted latency and API cost. Left as None (not cached) on a
+# synthesis failure so the next "greet" retries rather than caching a
+# permanent null.
+_greeting_audio: str | None = None
+
 # websockets.serve()'s own default (1 MiB) is comfortably exceeded by a
 # base64-encoded WAV for anything more than a few seconds of speech --
 # confirmed live when a final_prompt message hit ~6 MB. This is a
@@ -107,6 +126,13 @@ async def _synthesize_base64(text: str) -> str | None:
         logger.exception("Speech synthesis failed")
         return None
     return base64.b64encode(audio_bytes).decode("ascii")
+
+
+async def _get_greeting_audio() -> str | None:
+    global _greeting_audio
+    if _greeting_audio is None:
+        _greeting_audio = await _synthesize_base64(GREETING_TEXT)
+    return _greeting_audio
 
 
 async def _send_json(websocket, send_lock: asyncio.Lock, payload: dict) -> None:
@@ -209,6 +235,12 @@ async def _handle_connection(websocket) -> None:
                     state,
                     is_answer=(message_type == "answer"),
                 )
+                continue
+
+            if message_type == "greet":
+                audio = await _get_greeting_audio()
+                payload = {"type": "greeting", "text": GREETING_TEXT, "audio": audio}
+                await _send_json(websocket, send_lock, payload)
                 continue
 
             if message_type == "audio_start":

@@ -68,6 +68,28 @@ const sessionId = crypto.randomUUID();
 let awaitingAnswer = false;
 let backendConnected = false;
 
+// Once a conversation starts hands-free (double-tap open), it stays
+// hands-free through any follow-up clarifying question too -- requiring a
+// held key to answer would be a jarring switch back to push-to-talk mid
+// conversation. A conversation started by holding the hotkey keeps using
+// the hotkey for its own follow-ups, untouched from before this existed.
+let continuousConversation = false;
+
+// A spoken turn that transcribes to nothing (e.g. the user never actually
+// said anything before the max-turn cap in mic.js fired) never gets a
+// "thinking"/"question"/"final_prompt"/"error" reply at all -- the server
+// has nothing to say back. Without this, the UI would be stuck showing
+// "thinking" forever in that case.
+const RESPONSE_TIMEOUT_MS = 30000;
+let responseTimeoutId = null;
+
+function clearResponseTimeout() {
+  if (responseTimeoutId !== null) {
+    clearTimeout(responseTimeoutId);
+    responseTimeoutId = null;
+  }
+}
+
 const backend = connectToBackend({
   onConnectionChange: (connected) => {
     backendConnected = connected;
@@ -82,15 +104,27 @@ const backend = connectToBackend({
         setState("thinking");
         caption.textContent = "";
         break;
+      case "greeting":
+        clearResponseTimeout();
+        caption.textContent = message.text;
+        setState("speaking");
+        playAudioBase64(message.audio, () => beginTurn({ silenceEnabled: true }));
+        break;
       case "question":
+        clearResponseTimeout();
         caption.textContent = message.text;
         awaitingAnswer = true;
         setState("speaking");
-        playAudioBase64(message.audio, () => setState("idle"));
+        playAudioBase64(message.audio, () => {
+          setState("idle");
+          if (continuousConversation) beginTurn({ silenceEnabled: true });
+        });
         break;
       case "final_prompt":
+        clearResponseTimeout();
         caption.textContent = message.text;
         awaitingAnswer = false;
+        continuousConversation = false;
         navigator.clipboard
           .writeText(message.text)
           .catch((err) => console.error("[backend] clipboard write failed:", err));
@@ -98,9 +132,11 @@ const backend = connectToBackend({
         playAudioBase64(message.audio, () => setState("idle"));
         break;
       case "error":
+        clearResponseTimeout();
         setState("idle");
         caption.textContent = `Error: ${message.message}`;
         awaitingAnswer = false;
+        continuousConversation = false;
         break;
       default:
         console.warn("[backend] unknown event type:", message.type);
@@ -113,48 +149,76 @@ window.addEventListener("keydown", (event) => {
   if (state) setState(state);
 });
 
-// --- Real push-to-talk: hold to speak, release to send -------------------
+// --- Shared turn lifecycle: push-to-talk and hands-free both funnel
+// through this -----------------------------------------------------------
 //
 // micCapturePromise doubles as both "are we capturing" and a way for a
-// same-tick hotkey release to wait on an in-flight mic start instead of
-// racing it -- getUserMedia's permission prompt (first use) can take long
-// enough that a quick tap's "up" event arrives before "down"'s await
-// resolves, and without this, that capture would be orphaned (never
-// stopped, audio_end never sent).
+// same-tick "stop" trigger (hotkey release, or mic.js's onSilence) to wait
+// on an in-flight mic start instead of racing it -- getUserMedia's
+// permission prompt (first use) can take long enough that the stop
+// trigger arrives before "start"'s await resolves, and without this, that
+// capture would be orphaned (never stopped, audio_end never sent).
 let micCapturePromise = null;
+let stopCaptureFn = null;
 
-window.voicePrompter?.onHotkey(async ({ state }) => {
-  if (state === "down") {
-    if (micCapturePromise) return; // already capturing -- shouldn't happen, but don't double-start
-    setState("listening");
-    caption.textContent = "";
-    micCapturePromise = startMicCapture((chunk) => backend.sendAudioChunk(chunk, sessionId));
-    try {
-      await micCapturePromise;
-    } catch (err) {
-      console.error("[mic] failed to start capture:", err);
-      caption.textContent = err instanceof MicrophoneError ? err.message : "Microphone error.";
-      setState("idle");
-      micCapturePromise = null;
-      return;
-    }
-    backend.sendAudioStart(sessionId);
+async function beginTurn({ silenceEnabled }) {
+  if (micCapturePromise) return; // already capturing -- don't double-start
+  setState("listening");
+  caption.textContent = "";
+  micCapturePromise = startMicCapture(
+    (chunk) => backend.sendAudioChunk(chunk, sessionId),
+    silenceEnabled ? { onSilence: endTurn } : {}
+  );
+  try {
+    stopCaptureFn = await micCapturePromise;
+  } catch (err) {
+    console.error("[mic] failed to start capture:", err);
+    caption.textContent = err instanceof MicrophoneError ? err.message : "Microphone error.";
+    setState("idle");
+    micCapturePromise = null;
+    continuousConversation = false;
     return;
   }
+  backend.sendAudioStart(sessionId);
+}
 
-  // state === "up"
+async function endTurn() {
   if (!micCapturePromise) return;
-  const promise = micCapturePromise;
   micCapturePromise = null;
-  let stopCapture;
-  try {
-    stopCapture = await promise;
-  } catch {
-    return; // capture never started -- already reported above, nothing to stop
+  if (stopCaptureFn) {
+    await stopCaptureFn();
+    stopCaptureFn = null;
   }
-  await stopCapture();
   backend.sendAudioEnd(sessionId);
   setState("thinking");
+  clearResponseTimeout();
+  responseTimeoutId = setTimeout(() => {
+    responseTimeoutId = null;
+    if (currentState !== "thinking") return; // a real reply already arrived
+    caption.textContent = "(didn't catch anything -- try again)";
+    continuousConversation = false;
+    setState("idle");
+  }, RESPONSE_TIMEOUT_MS);
+}
+
+// --- Push-to-talk: hold the hotkey to speak, release to send -------------
+window.voicePrompter?.onHotkey(({ state }) => {
+  if (state === "down") {
+    continuousConversation = false;
+    beginTurn({ silenceEnabled: false });
+  } else {
+    endTurn();
+  }
+});
+
+// --- Double-tap Left Cmd to open: greet, then listen hands-free until
+// 5s of silence -----------------------------------------------------------
+window.voicePrompter?.onOpen(() => {
+  if (micCapturePromise || currentState !== "idle") return; // already mid-conversation
+  continuousConversation = true;
+  setState("speaking");
+  caption.textContent = "";
+  backend.sendGreet(sessionId);
 });
 
 // Real measurement, not assumption: this is what caught the first attempt's

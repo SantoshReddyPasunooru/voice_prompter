@@ -31,9 +31,17 @@ const { GlobalKeyboardListener } = require("node-global-key-listener");
 // --hotkey-name default "cmd_r") so the behavior feels the same across both.
 const HOTKEY_NAME = "RIGHT META";
 
+// Left Cmd, double-tapped, summons the app and starts a hands-free
+// conversation (greeting + silence-terminated listening, see main.js) --
+// deliberately the *other* Cmd key from the push-to-talk hotkey above, so
+// the two gestures can never be confused with one key's own down/up pair.
+const OPEN_KEY_NAME = "LEFT META";
+const DOUBLE_TAP_MAX_INTERVAL_MS = 400; // close to macOS's own double-click speed
+
 let mainWindow = null;
 let keyListener = null;
 let hotkeyIsDown = false;
+let lastOpenKeyDownAt = 0;
 let backendProcess = null;
 
 const REPO_ROOT = path.join(__dirname, "..", "..");
@@ -149,17 +157,29 @@ function startHotkeyListener() {
   });
 
   keyListener.addListener((event) => {
-    if (event.name !== HOTKEY_NAME) return;
-
-    if (event.state === "DOWN" && !hotkeyIsDown) {
-      hotkeyIsDown = true;
-      mainWindow?.webContents.send("voice-prompter:hotkey", { state: "down" });
-    } else if (event.state === "UP" && hotkeyIsDown) {
-      hotkeyIsDown = false;
-      mainWindow?.webContents.send("voice-prompter:hotkey", { state: "up" });
+    if (event.name === HOTKEY_NAME) {
+      if (event.state === "DOWN" && !hotkeyIsDown) {
+        hotkeyIsDown = true;
+        mainWindow?.webContents.send("voice-prompter:hotkey", { state: "down" });
+      } else if (event.state === "UP" && hotkeyIsDown) {
+        hotkeyIsDown = false;
+        mainWindow?.webContents.send("voice-prompter:hotkey", { state: "up" });
+      }
+      return;
     }
-    // Returning nothing (falsy) lets the key event continue to other apps --
-    // this is a listener, not a global override, so Cmd-R elsewhere on the
+
+    if (event.name === OPEN_KEY_NAME && event.state === "DOWN") {
+      const now = Date.now();
+      const isDoubleTap = now - lastOpenKeyDownAt <= DOUBLE_TAP_MAX_INTERVAL_MS;
+      lastOpenKeyDownAt = isDoubleTap ? 0 : now; // reset so a 3rd tap isn't a 2nd "double tap"
+      if (isDoubleTap) {
+        mainWindow?.show();
+        mainWindow?.focus();
+        mainWindow?.webContents.send("voice-prompter:open");
+      }
+    }
+    // Returning nothing (falsy) lets every key event continue to other apps --
+    // these are listeners, not a global override, so Cmd elsewhere on the
     // system still works normally.
   });
 }

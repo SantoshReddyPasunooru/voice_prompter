@@ -19,7 +19,7 @@ import pytest
 
 from voice_prompter.config import ConfigError
 from voice_prompter.runner import PendingClarification, RunResult
-from voice_prompter.server import FINAL_PROMPT_CONFIRMATION, _handle_connection
+from voice_prompter.server import FINAL_PROMPT_CONFIRMATION, GREETING_TEXT, _handle_connection
 from voice_prompter.speech.live_transcriber import TranscriptionError, TranscriptionEvent
 
 FAKE_AUDIO_B64 = "ZmFrZS13YXYtYnl0ZXM="  # base64 of "fake-wav-bytes"
@@ -417,3 +417,67 @@ async def test_audio_chunk_before_audio_start_is_ignored() -> None:
     await _handle_connection(ws)
 
     assert ws.sent == []
+
+
+async def test_greet_returns_greeting_with_synthesized_audio(monkeypatch):
+    # The cache (_greeting_audio) is module-global and would otherwise leak
+    # between tests -- reset it so this test doesn't depend on test order.
+    monkeypatch.setattr("voice_prompter.server._greeting_audio", None)
+    monkeypatch.setattr("voice_prompter.server.synthesize_speech", lambda text: b"fake-wav-bytes")
+
+    ws = _FakeWebSocket([{"type": "greet", "session_id": "s1"}])
+    await _handle_connection(ws)
+
+    assert ws.sent == [{"type": "greeting", "text": GREETING_TEXT, "audio": FAKE_AUDIO_B64}]
+
+
+async def test_greet_caches_audio_across_multiple_greet_messages(monkeypatch):
+    monkeypatch.setattr("voice_prompter.server._greeting_audio", None)
+    call_count = 0
+
+    def fake_synthesize_speech(text):
+        nonlocal call_count
+        call_count += 1
+        return b"fake-wav-bytes"
+
+    monkeypatch.setattr("voice_prompter.server.synthesize_speech", fake_synthesize_speech)
+
+    ws = _FakeWebSocket(
+        [{"type": "greet", "session_id": "s1"}, {"type": "greet", "session_id": "s1"}]
+    )
+    await _handle_connection(ws)
+
+    # Synthesized once, even though "greet" was sent twice -- the whole
+    # point of the module-level cache.
+    assert call_count == 1
+    assert ws.sent == [
+        {"type": "greeting", "text": GREETING_TEXT, "audio": FAKE_AUDIO_B64},
+        {"type": "greeting", "text": GREETING_TEXT, "audio": FAKE_AUDIO_B64},
+    ]
+
+
+async def test_greet_does_not_cache_a_synthesis_failure(monkeypatch):
+    monkeypatch.setattr("voice_prompter.server._greeting_audio", None)
+    call_count = 0
+
+    def flaky_synthesize_speech(text):
+        nonlocal call_count
+        call_count += 1
+        if call_count == 1:
+            raise RuntimeError("api down")
+        return b"fake-wav-bytes"
+
+    monkeypatch.setattr("voice_prompter.server.synthesize_speech", flaky_synthesize_speech)
+
+    ws = _FakeWebSocket(
+        [{"type": "greet", "session_id": "s1"}, {"type": "greet", "session_id": "s1"}]
+    )
+    await _handle_connection(ws)
+
+    # A failed synthesis isn't cached as a permanent null -- the second
+    # "greet" retries and succeeds.
+    assert call_count == 2
+    assert ws.sent == [
+        {"type": "greeting", "text": GREETING_TEXT, "audio": None},
+        {"type": "greeting", "text": GREETING_TEXT, "audio": FAKE_AUDIO_B64},
+    ]

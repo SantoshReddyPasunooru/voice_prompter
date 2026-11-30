@@ -10,4 +10,9 @@ contextBridge.exposeInMainWorld("voicePrompter", {
     ipcRenderer.on("voice-prompter:hotkey", handler);
     return () => ipcRenderer.removeListener("voice-prompter:hotkey", handler);
   },
+  onOpen: (callback) => {
+    const handler = () => callback();
+    ipcRenderer.on("voice-prompter:open", handler);
+    return () => ipcRenderer.removeListener("voice-prompter:open", handler);
+  },
 });

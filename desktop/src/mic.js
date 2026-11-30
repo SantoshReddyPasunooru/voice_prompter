@@ -18,16 +18,35 @@
 // live: without "?url", the worklet never appeared as a separate output
 // file at all, and addModule() had nothing valid to load.
 import micWorkletUrl from "./mic-worklet.js?url";
+import { SilenceTracker } from "./vad.js";
 
 const SAMPLE_RATE_HZ = 16000;
+const CHUNK_MS = 100; // must match mic-worklet.js's own CHUNK_MS
+
+// How long a pause has to be, after the user has said *something*, before
+// a hands-free turn (double-tap open, no held key) is considered finished.
+const DEFAULT_SILENCE_MS = 5000;
+// Hard cap on a single turn's length regardless of speech/silence pattern
+// -- covers both "kept talking without a real pause" and "said nothing at
+// all after opening" in one safety net, so a stray double-tap or a long
+// ramble can't leave the mic capturing indefinitely.
+const DEFAULT_MAX_TURN_MS = 45000;
 
 export class MicrophoneError extends Error {}
 
 /** Starts capturing mic audio, calling onChunk(arrayBuffer) for every
- * ~100ms of 16kHz mono PCM16. Returns a stop() function that releases
- * the mic and tears down the audio graph -- call it exactly once, on
- * hotkey release. */
-export async function startMicCapture(onChunk) {
+ * ~100ms of 16kHz mono PCM16. Returns a stop() function that releases the
+ * mic and tears down the audio graph -- call it exactly once.
+ *
+ * Pass `onSilence` to also auto-end the turn on sustained silence (the
+ * hands-free "double-tap to open" flow in main.js) -- it fires at most
+ * once, exactly like a hotkey release would, so the caller doesn't also
+ * need to call stop() separately. Omit it for push-to-talk, where the
+ * held key is the only thing that should end the turn. */
+export async function startMicCapture(
+  onChunk,
+  { onSilence, silenceMs = DEFAULT_SILENCE_MS, maxTurnMs = DEFAULT_MAX_TURN_MS } = {}
+) {
   let stream;
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -46,7 +65,16 @@ export async function startMicCapture(onChunk) {
 
   const source = audioContext.createMediaStreamSource(stream);
   const node = new AudioWorkletNode(audioContext, "mic-capture-processor");
-  node.port.onmessage = (event) => onChunk(event.data);
+
+  const tracker = onSilence ? new SilenceTracker({ chunkMs: CHUNK_MS, silenceMs, maxTurnMs }) : null;
+  let silenceFired = false;
+  node.port.onmessage = (event) => {
+    onChunk(event.data);
+    if (tracker && !silenceFired && tracker.update(event.data)) {
+      silenceFired = true;
+      onSilence();
+    }
+  };
   // Deliberately not connected to audioContext.destination -- this is
   // capture-only, the mic should never be echoed back out of the speakers.
   source.connect(node);
