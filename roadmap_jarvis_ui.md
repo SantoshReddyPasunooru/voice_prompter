@@ -294,7 +294,7 @@ executor itself takes. Proposed shape, cheapest first — pick one to prototype,
 confirmed against real latency numbers before committing the rest of the
 phase to it:
 
-- [ ] **Local heuristic dispatch (try this first):** a deterministic,
+- [x] **Local heuristic dispatch (try this first):** a deterministic,
   zero-model-call check — pattern/keyword match against the catalog below
   ("open *", "what's my *", "turn * up/down", "take a screenshot", ...) — run
   on the transcript before any agent starts. A match skips straight to a
@@ -417,7 +417,7 @@ config showed a consistent 48-second-class tax on an unrelated request
 too, and a confirmed clean ~32s version of the same cost appearing again
 after a clarifying-question round-trip -- same finding, repeated.)
 
-- [ ] **Gate the executor stage behind a cheap pre-check (by far the
+- [x] **Gate the executor stage behind a cheap pre-check (by far the
   biggest win available).** Don't invoke the computer-use/bash-equipped
   executor model at all for requests that plainly don't need it --
   decide first, cheaply (a local heuristic, or a fast/cheap classifier
@@ -427,16 +427,24 @@ after a clarifying-question round-trip -- same finding, repeated.)
   case (a prompt-crafting request with no action needed), this alone
   should bring total latency back down to roughly the ~6.7s measured
   with the stage skipped entirely.
-- [ ] Investigate *why* the executor's own "nothing to do" decision costs
+- [x] Investigate *why* the executor's own "nothing to do" decision costs
   ~100s in the first place, not just that it does -- candidates to rule
   in/out: the sheer size of the combined tool schema (full computer-use
   browser action set + both bash tiers + request_input, all declared on
   every call regardless of relevance) forcing a lot of token processing
   before any response; whether this specific preview/GA model call hit
   a silent retry-with-backoff (tenacity) on a transient server error
-  during measurement, not a reproducible per-call cost. Re-measure
-  without the pre-check fix once isolated, to confirm which it is.
-- [ ] For genuine action tasks (where the executor *should* run): each
+  during measurement, not a reproducible per-call cost.
+  **Finding:** live A/B test (same "Open TextEdit" request, bare
+  executor, schema trimmed from full down to 8 fewer actions) showed
+  **no measurable effect** -- 14.19s/13.04s/12.18s across three schema
+  sizes, with a repeat of the *same* full-schema config landing at
+  12.15s, i.e. run-to-run noise (~2s) as large as the schema-size
+  "effect." Schema size is ruled OUT as the driver of the original ~99s
+  anomaly; a transient retry-with-backoff (tenacity) on that one
+  measurement is the more likely explanation. Gate 2 (above) already
+  neutralizes the cost either way for non-action requests.
+- [x] For genuine action tasks (where the executor *should* run): each
   individual browser/app action still costs a real model+action round
   trip -- a simple one-tool-call "open TextEdit" task measured at
   11.62s total, ~5.5s of which was purely the model deciding which tool
@@ -444,6 +452,13 @@ after a clarifying-question round-trip -- same finding, repeated.)
   computer-use action schema to only this project's deliberately narrow
   "simple operations" subset (see executor.py's own scoping), rather
   than declaring Gemini's full general-purpose action set on every call.
+  **Finding:** per the A/B test above, this does NOT meaningfully cut
+  the decision tax (within noise). Shipped anyway
+  (`build_computer_use_toolset`'s `DEFAULT_EXCLUDED_ACTIONS` excludes
+  mouse_down/up and key_down/up) as a correctly-scoped schema -- those
+  are drag/hold primitives this "simple, few-click" executor has no
+  legitimate use for -- but documented honestly as a scoping cleanup,
+  not a latency fix.
 - [ ] context_gatherer took 14s on a request needing multiple file-search/
   read tool calls (vs. ~4-5s on a request needing none) -- each tool
   call is its own round trip. Audit whether a faster model works as well

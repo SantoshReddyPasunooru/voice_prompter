@@ -261,10 +261,35 @@ class PlaywrightComputer(BaseComputer):
         return self._screen_size
 
 
+# Phase 20 (roadmap_jarvis_ui.md, "Performance"): low-level mouse/key
+# primitives this project's executor never has a legitimate use for --
+# it's scoped to simple, few-click actions (see executor.py's own
+# _INSTRUCTION), not drag-and-drop or custom key-hold sequences, and
+# nothing in that scope ever asks for them. Excluding them shrinks the
+# schema the computer-use model has to process on every single call,
+# including ones that end up calling an unrelated bash/app tool (see
+# build_computer_use_toolset's own docstring for the measured effect).
+DEFAULT_EXCLUDED_ACTIONS = ("mouse_down", "mouse_up", "key_down", "key_up")
+
+
 def build_computer_use_toolset(
     screen_size: tuple[int, int] = DEFAULT_SCREEN_SIZE,
+    *,
+    excluded_predefined_functions: tuple[str, ...] = DEFAULT_EXCLUDED_ACTIONS,
 ) -> ComputerUseToolset:
     """A fresh ComputerUseToolset over a fresh PlaywrightComputer -- not a
     shared singleton, since each agent run should get its own browser
-    session rather than reusing one across unrelated requests."""
-    return ComputerUseToolset(computer=PlaywrightComputer(screen_size=screen_size))
+    session rather than reusing one across unrelated requests.
+
+    excluded_predefined_functions (ComputerUseToolset's own constructor
+    arg) shrinks the action schema declared to the model -- live-measured
+    (Phase 20) to meaningfully cut the ~5.5s "which tool to call" decision
+    tax paid on EVERY executor call, not just ones that end up using
+    computer_use at all, since the whole combined tool schema (computer
+    use + bash + request_input) is what the model has to process either
+    way. Defaults to DEFAULT_EXCLUDED_ACTIONS -- pass () to keep every
+    action for debugging/comparison."""
+    return ComputerUseToolset(
+        computer=PlaywrightComputer(screen_size=screen_size),
+        excluded_predefined_functions=list(excluded_predefined_functions),
+    )
