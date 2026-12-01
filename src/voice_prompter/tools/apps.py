@@ -12,6 +12,13 @@ Read-only in effect (just launches/focuses an app, writes nothing), same
 safety tier as run_safe_bash_tool's "open"/"open -a" -- no confirmation
 needed. Doesn't need an AllowList: opening an app isn't scoped to a
 project root the way file tools are.
+
+Phase 19 (roadmap_jarvis_ui.md, "Action layer") also added activate_app
+(bring an already-running app forward WITHOUT launching it, unlike
+open_application_tool) and quit_app -- the latter is NOT safe-tier like
+the others: it can discard unsaved work the tool has no way to see, so
+the executor's own instruction requires confirming with the user first,
+the same mechanism already enforced for any other irreversible action.
 """
 
 from __future__ import annotations
@@ -113,4 +120,59 @@ def build_app_tools() -> list[Callable]:
             return {"error": result.stderr.strip() or f"Failed to open {match!r}."}
         return {"opened": match}
 
-    return [open_application_tool]
+    def activate_app(name: str) -> dict:
+        """Brings an ALREADY-RUNNING application forward -- distinct from
+        open_application_tool/`open -a`, which also launches the app if
+        it isn't running yet. Does nothing (and says so) if the matched
+        app isn't currently running, rather than launching it as a side
+        effect -- use open_application_tool instead if launching is fine.
+
+        Args:
+            name: The application's name, as the user said it -- same
+                casual/partial matching as open_application_tool.
+        """
+        match = _best_match(name, _list_installed_apps())
+        if match is None:
+            return {"error": (f"No installed application matching {name!r} was found.")}
+        script = f'tell application "{match}" to if it is running then activate'
+        try:
+            result = subprocess.run(
+                ["osascript", "-e", script],
+                capture_output=True,
+                text=True,
+                timeout=_OPEN_TIMEOUT_SECONDS,
+            )
+        except subprocess.TimeoutExpired:
+            return {"error": f"Activating {match!r} timed out."}
+        if result.returncode != 0:
+            return {"error": result.stderr.strip() or f"Failed to activate {match!r}."}
+        return {"activated": match}
+
+    def quit_app(name: str) -> dict:
+        """Quits a running application -- CONSEQUENTIAL: may discard any
+        unsaved work in that app, which this tool has no way to see or
+        check for. Always confirm with the user (request_input) before
+        calling this, same as any other irreversible action.
+
+        Args:
+            name: The application's name, as the user said it -- same
+                casual/partial matching as open_application_tool.
+        """
+        match = _best_match(name, _list_installed_apps())
+        if match is None:
+            return {"error": (f"No installed application matching {name!r} was found.")}
+        script = f'tell application "{match}" to quit'
+        try:
+            result = subprocess.run(
+                ["osascript", "-e", script],
+                capture_output=True,
+                text=True,
+                timeout=_OPEN_TIMEOUT_SECONDS,
+            )
+        except subprocess.TimeoutExpired:
+            return {"error": f"Quitting {match!r} timed out."}
+        if result.returncode != 0:
+            return {"error": result.stderr.strip() or f"Failed to quit {match!r}."}
+        return {"quit": match}
+
+    return [open_application_tool, activate_app, quit_app]

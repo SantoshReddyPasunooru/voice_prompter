@@ -96,3 +96,26 @@ def test_build_reprompter_propagates_unknown_mode(monkeypatch):
     monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
     with pytest.raises(ValueError):
         build_reprompter("gemini-3.1-flash-lite", mode="not-a-real-mode")
+
+
+def test_instruction_omits_executor_addendum_by_default():
+    instruction = build_instruction()
+    assert "A later agent with real tools runs after you" not in instruction
+
+
+def test_instruction_includes_executor_addendum_when_enabled():
+    # Live-verified bug (Phase 19): without this, the reprompter has no
+    # idea an executor stage with real tools runs after it, and writes a
+    # prompt EXPLAINING why "what's my battery/volume" or "take a
+    # screenshot" is impossible -- which the executor's own Gate 2
+    # classifier then reads and agrees "no action needed," short-
+    # circuiting before the real, tool-equipped executor ever runs.
+    instruction = build_instruction(executor_enabled=True)
+    assert "A later agent with real tools runs after you" in instruction
+    assert "do NOT write a prompt explaining that the request is impossible" in instruction
+
+
+def test_build_reprompter_passes_executor_enabled_through_to_the_instruction(monkeypatch):
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
+    agent = build_reprompter("gemini-3.1-flash-lite", executor_enabled=True)
+    assert "A later agent with real tools runs after you" in agent.instruction

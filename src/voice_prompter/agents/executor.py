@@ -80,6 +80,7 @@ from voice_prompter.tools.apps import _best_match, _list_installed_apps, build_a
 from voice_prompter.tools.bash import build_confirmed_bash_tool, build_safe_bash_tools
 from voice_prompter.tools.computer_use import build_computer_use_toolset
 from voice_prompter.tools.safety import AllowList
+from voice_prompter.tools.system_controls import build_system_control_tools
 
 # Browser actions get a hard budget per executor turn, not just the
 # instruction's "decline complex tasks" rule -- see the module docstring
@@ -94,7 +95,23 @@ from voice_prompter.tools.safety import AllowList
 _MAX_ACTIONS_PER_TURN = 6
 _ACTION_COUNT_KEY = "temp:executor_action_count"
 _EXEMPT_FROM_ACTION_BUDGET = frozenset(
-    {"adk_request_input", "run_safe_bash_tool", "execute_bash", "open_application_tool"}
+    {
+        "adk_request_input",
+        "run_safe_bash_tool",
+        "execute_bash",
+        "open_application_tool",
+        "activate_app",
+        "quit_app",
+        "get_battery_status",
+        "get_volume",
+        "set_volume",
+        "set_mute",
+        "get_wifi_status",
+        "set_wifi_power",
+        "take_desktop_screenshot",
+        "copy_text_to_clipboard",
+        "read_clipboard_text",
+    }
 )
 
 _BUDGET_EXCEEDED_RESPONSE = {
@@ -120,7 +137,24 @@ _BUDGET_EXCEEDED_RESPONSE = {
 # calls complex and declines anyway, so the cost of this lock is low.
 # "bash" here really means "local, non-browser action" -- covers
 # open_application_tool too, not just the two literal shell tools.
-_BASH_TOOL_NAMES = frozenset({"run_safe_bash_tool", "execute_bash", "open_application_tool"})
+_BASH_TOOL_NAMES = frozenset(
+    {
+        "run_safe_bash_tool",
+        "execute_bash",
+        "open_application_tool",
+        "activate_app",
+        "quit_app",
+        "get_battery_status",
+        "get_volume",
+        "set_volume",
+        "set_mute",
+        "get_wifi_status",
+        "set_wifi_power",
+        "take_desktop_screenshot",
+        "copy_text_to_clipboard",
+        "read_clipboard_text",
+    }
+)
 _TOOL_CATEGORY_KEY = "temp:executor_tool_category"
 
 
@@ -447,6 +481,21 @@ needed. Pass `path` to open a specific file/folder/project with it \
 This is the right tool for opening an app -- prefer it over \
 run_safe_bash_tool's `open -a`, since it matches against apps actually \
 installed instead of requiring their exact bundle name.
+- activate_app(name): brings an ALREADY-RUNNING app forward without \
+launching it. quit_app(name): quits a running app -- CONSEQUENTIAL, \
+confirm first (see "the one rule" below).
+- get_battery_status(), get_volume(), set_volume(level), \
+set_mute(muted), get_wifi_status(), set_wifi_power(on), \
+take_desktop_screenshot(save_path=None), copy_text_to_clipboard(text), \
+read_clipboard_text(): dedicated tools for exactly what their names say. \
+ALWAYS use these instead of improvising the equivalent with \
+run_safe_bash_tool/execute_bash (e.g. `pmset -g batt` for battery, or an \
+osascript one-liner for volume) -- the shell equivalent isn't on the \
+safe list and will just fail, and these tools exist precisely so you \
+don't need to guess a shell command for something this common. If one \
+of these fails for a real reason, retry with the tool itself (per \
+"diagnose and retry once" below), not by falling back to a shell \
+command.
 - run_safe_bash_tool(command, root): runs a known-safe shell command \
 immediately, no confirmation needed -- reads (ls, cat, git status/log/diff, \
 grep, find, pytest, ruff check, etc.). Use open_application_tool instead \
@@ -474,12 +523,15 @@ automatically, separately -- you don't call request_input for that.)
 ## The one rule that overrides everything else
 
 Before ANY action that submits a form, sends a message, makes a payment, \
-creates or deletes something, changes an account setting, or otherwise \
-cannot be trivially undone by just navigating back -- you MUST call \
-request_input first. Describe exactly what you are about to do (the \
-specific button/action and its real-world effect) and wait for an \
-explicit yes before proceeding. Do not proceed on a vague or implied \
-answer -- if the response doesn't clearly confirm, ask again or stop.
+creates or deletes something, changes an account setting, quits an app \
+(quit_app -- it may discard unsaved work you have no way to see), turns \
+Wi-Fi off (set_wifi_power -- this backend's own model calls need network \
+access, so this can cut the very connection this request depends on), or \
+otherwise cannot be trivially undone -- you MUST call request_input \
+first. Describe exactly what you are about to do (the specific action \
+and its real-world effect) and wait for an explicit yes before \
+proceeding. Do not proceed on a vague or implied answer -- if the \
+response doesn't clearly confirm, ask again or stop.
 
 This applies even to an otherwise-simple-looking task, and even if the \
 original request already asked for the end result (e.g. "book this \
@@ -497,9 +549,12 @@ them to dictate it to you.
 
 Navigating, reading a page, scrolling, searching, clicking a link that \
 just takes you somewhere, filling in form fields (without submitting) so \
-the user can review them, and any run_safe_bash_tool call -- all of this \
-is fine to do freely, since none of it is itself a consequential step. \
-Take a screenshot and describe what you see whenever it would help the \
+the user can review them, any run_safe_bash_tool call, and any of the \
+system tools that just read or reversibly adjust something (battery/ \
+volume/Wi-Fi status, setting volume or mute, activate_app, \
+take_desktop_screenshot, clipboard read/write) -- all of this is fine to \
+do freely, since none of it is itself a consequential step. Take a \
+screenshot and describe what you see whenever it would help the \
 user follow along, especially right before you ask for confirmation -- \
 but never as the FIRST action of a turn: with nothing navigated to yet, \
 there's nothing established to screenshot, and it will just launch a \
@@ -577,6 +632,7 @@ def build_executor(
         tools.append(build_computer_use_toolset())
     if bash_tool_enabled:
         tools.extend(build_app_tools())
+        tools.extend(build_system_control_tools())
         if allow_list is not None:
             tools.extend(build_safe_bash_tools(allow_list))
             tools.append(build_confirmed_bash_tool(allow_list))

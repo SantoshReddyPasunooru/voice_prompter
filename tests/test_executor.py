@@ -41,11 +41,24 @@ def test_build_executor_returns_an_llm_agent():
 
 
 def test_build_executor_has_request_input_computer_use_and_app_tools():
-    # bash_tool_enabled defaults to True, and open_application_tool doesn't
-    # need an allow_list -- so a bare build_executor() call now includes it
-    # too, alongside request_input and the computer_use toolset.
+    # bash_tool_enabled defaults to True, and open_application_tool/the
+    # system-control tools don't need an allow_list -- so a bare
+    # build_executor() call now includes all of them too, alongside
+    # request_input and the computer_use toolset: request_input (1) +
+    # computer_use toolset (1) + build_app_tools (3) +
+    # build_system_control_tools (9) = 14.
     agent = build_executor()
-    assert len(agent.tools) == 3
+    assert len(agent.tools) == 14
+
+
+def test_build_executor_instruction_prefers_dedicated_tools_over_shell_equivalents():
+    # Live-verified bug: the model reflexively reached for `pmset -g
+    # batt` via run_safe_bash_tool instead of the dedicated
+    # get_battery_status tool, got blocked (pmset isn't safe-listed),
+    # and gave up instead of retrying with the actual tool available.
+    agent = build_executor()
+    assert "get_battery_status" in agent.instruction
+    assert "ALWAYS use these instead of improvising" in agent.instruction
 
 
 def test_build_executor_wires_the_action_budget_callbacks():
@@ -193,8 +206,9 @@ def test_build_executor_with_bash_only_omits_computer_use_toolset(allow_list):
     agent = build_executor(
         allow_list=allow_list, computer_use_enabled=False, bash_tool_enabled=True
     )
-    # request_input + open_application_tool + run_safe_bash_tool + execute_bash
-    assert len(agent.tools) == 4
+    # request_input (1) + build_app_tools (3) + build_system_control_tools
+    # (9) + run_safe_bash_tool (1) + execute_bash (1) = 15.
+    assert len(agent.tools) == 15
 
 
 def test_build_executor_with_neither_enabled_has_only_request_input(allow_list):
@@ -205,11 +219,13 @@ def test_build_executor_with_neither_enabled_has_only_request_input(allow_list):
 
 
 def test_build_executor_bash_tool_enabled_without_allow_list_adds_only_the_app_tool():
-    # open_application_tool doesn't need a root (opening an app isn't
-    # scoped to a project), so it's still added even without allow_list --
-    # only the two shell tiers (which do need a root) get skipped.
+    # open_application_tool/the system-control tools don't need a root
+    # (none of them are scoped to a project), so they're still added even
+    # without allow_list -- only the two shell tiers (which do need a
+    # root) get skipped: request_input (1) + build_app_tools (3) +
+    # build_system_control_tools (9) = 13.
     agent = build_executor(allow_list=None, computer_use_enabled=False, bash_tool_enabled=True)
-    assert len(agent.tools) == 2
+    assert len(agent.tools) == 13
 
 
 def test_enforce_action_budget_locks_to_bash_after_first_bash_call():

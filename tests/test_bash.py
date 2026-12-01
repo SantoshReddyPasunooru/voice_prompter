@@ -29,10 +29,14 @@ def allow_list(tmp_path):
         ("open -a Cursor /Users/me/project", True),
         ("open -a TextEdit /tmp/notes.txt", True),
         ("open /tmp/some-folder", True),
+        ("open -R /tmp/some-file.txt", True),
+        ("mdfind resume", True),
+        ("mdfind -name resume.pdf", True),
         # Must not prefix-match into a different, unrelated binary.
         ("lsof -i :8765", False),
         ("gitk", False),
         ("openssl version", False),
+        ("mdfind-wrapper", False),
         # Not on the list at all.
         ("rm -rf /", False),
         ("curl https://example.com", False),

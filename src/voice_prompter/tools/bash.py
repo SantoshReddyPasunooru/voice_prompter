@@ -67,6 +67,7 @@ _SAFE_NO_CONFIRMATION_PREFIXES = (
     "env",
     "uname",
     "open",
+    "mdfind",
     "git status",
     "git log",
     "git diff",

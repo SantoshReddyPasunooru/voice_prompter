@@ -174,12 +174,53 @@ _MODE_ADDENDA = {
 DEFAULT_MODE = "detailed"
 VALID_MODES = tuple(_MODE_ADDENDA)
 
+# Live-verified bug (Phase 19): "The whole point: total self-containment"
+# above is correct when nothing runs after the reprompter -- but when
+# computer_use/bash_tool are enabled, an EXECUTOR stage runs next with
+# real tools (open an app, check battery/volume/Wi-Fi, take a desktop
+# screenshot, click/type in a browser, run a shell command). Without
+# this addendum, the reprompter has no idea that stage exists and
+# reasons from "the target model has no tools" alone -- for "what's my
+# battery," "what's my volume," and "take a screenshot," it wrote a
+# whole structured prompt EXPLAINING why the request is impossible
+# (hallucinating sandboxing/capability limits that don't exist), and
+# the executor's own Gate 2 classifier then read that doomed framing and
+# agreed "no action needed," short-circuiting before the real,
+# tool-equipped executor ever ran. (open_application_tool-style requests
+# were unaffected only because Phase 19's fast path routes those around
+# the reprompter entirely.)
+_EXECUTOR_ADDENDUM = """\
+## A later agent with real tools runs after you
 
-def build_instruction(mode: str = DEFAULT_MODE) -> str:
-    """Returns the full reprompter instruction for the given output mode."""
+A separate agent with real tools -- opening/activating/quitting an app, \
+checking or changing battery/volume/Wi-Fi status, taking a screenshot of \
+the whole desktop, clicking/typing/navigating in a real browser, running \
+a shell command, reading/writing the clipboard -- runs immediately after \
+you, using the prompt you write as its task. For any request that asks \
+for one of these (or something else that agent can plainly do), write a \
+plain, direct task description in Goal/Context/Constraints, exactly as \
+you would for anything else -- do NOT write a prompt explaining that the \
+request is impossible or that you lack access; you are not answering it \
+yourself, and the next agent is not the toolless "target model" the rest \
+of this instruction describes elsewhere. Only fall back to stating a \
+limitation (per "The whole point" above) for something genuinely outside \
+even that agent's reach (e.g. a private account only the user can access, \
+a physical-world action with no corresponding tool).
+"""
+
+
+def build_instruction(mode: str = DEFAULT_MODE, *, executor_enabled: bool = False) -> str:
+    """Returns the full reprompter instruction for the given output mode.
+
+    executor_enabled (mirrors computer_use_enabled/bash_tool_enabled)
+    appends _EXECUTOR_ADDENDUM -- see its own comment for the bug this
+    fixes."""
     if mode not in _MODE_ADDENDA:
         raise ValueError(f"Unknown mode {mode!r}; choose one of {VALID_MODES}")
-    return f"{_BASE_INSTRUCTION}\n## Mode\n\n{_MODE_ADDENDA[mode]}\n"
+    instruction = f"{_BASE_INSTRUCTION}\n## Mode\n\n{_MODE_ADDENDA[mode]}\n"
+    if executor_enabled:
+        instruction += f"\n{_EXECUTOR_ADDENDUM}"
+    return instruction
 
 
 def build_reprompter(
@@ -192,6 +233,7 @@ def build_reprompter(
     github_tools: list[Callable] | None = None,
     google_search_tools: list[ToolUnion] | None = None,
     bash_tools: list[Callable] | None = None,
+    executor_enabled: bool = False,
 ) -> LlmAgent:
     """Builds the reprompter LlmAgent for the given model and output mode.
 
@@ -207,6 +249,10 @@ def build_reprompter(
     instruction section) — same tools context_gatherer gets, just
     available here too. bash_tools here is always the no-confirmation,
     read-only-commands-only tier.
+
+    `executor_enabled` (pipeline.py passes computer_use_enabled or
+    bash_tool_enabled) appends build_instruction's _EXECUTOR_ADDENDUM --
+    see its own comment for the live-verified bug this fixes.
     """
     tools: list[ToolUnion] = [load_memory] if memory_enabled else []
     tools.extend(browser_tools or [])
@@ -221,7 +267,7 @@ def build_reprompter(
             "Turns a raw, possibly spoken-style request into a detailed, "
             "structured prompt for another LLM."
         ),
-        instruction=build_instruction(mode),
+        instruction=build_instruction(mode, executor_enabled=executor_enabled),
         tools=tools,
         output_key="final_prompt",
     )

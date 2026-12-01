@@ -24,16 +24,17 @@ def test_best_match(query, candidates, expected):
     assert _best_match(query, candidates) == expected
 
 
-def test_build_app_tools_returns_one_tool():
+def test_build_app_tools_returns_three_tools():
+    # open_application_tool, activate_app, quit_app (Phase 19).
     tools = build_app_tools()
-    assert len(tools) == 1
+    assert len(tools) == 3
 
 
 def test_open_application_tool_reports_an_error_for_an_unknown_app(monkeypatch):
     import voice_prompter.tools.apps as apps_module
 
     monkeypatch.setattr(apps_module, "_list_installed_apps", lambda: ["Safari", "Cursor"])
-    (open_application_tool,) = build_app_tools()
+    open_application_tool, _activate_app, _quit_app = build_app_tools()
     result = open_application_tool("definitely not a real installed app")
     assert "error" in result
     assert "No installed application" in result["error"]
@@ -59,7 +60,7 @@ def test_open_application_tool_matches_and_opens(monkeypatch):
         return _FakeResult()
 
     monkeypatch.setattr(apps_module.subprocess, "run", fake_run)
-    (open_application_tool,) = build_app_tools()
+    open_application_tool, _activate_app, _quit_app = build_app_tools()
     result = open_application_tool("chrome")
 
     assert result == {"opened": "Google Chrome"}
@@ -82,7 +83,7 @@ def test_open_application_tool_passes_a_path_argument(monkeypatch):
         return _FakeResult()
 
     monkeypatch.setattr(apps_module.subprocess, "run", fake_run)
-    (open_application_tool,) = build_app_tools()
+    open_application_tool, _activate_app, _quit_app = build_app_tools()
     result = open_application_tool("cursor", path="/tmp/my-project")
 
     assert result == {"opened": "Cursor"}
@@ -99,8 +100,112 @@ def test_open_application_tool_reports_a_nonzero_returncode(monkeypatch):
         stderr = "something went wrong"
 
     monkeypatch.setattr(apps_module.subprocess, "run", lambda *a, **k: _FakeResult())
-    (open_application_tool,) = build_app_tools()
+    open_application_tool, _activate_app, _quit_app = build_app_tools()
     result = open_application_tool("cursor")
+    assert result == {"error": "something went wrong"}
+
+
+def test_activate_app_reports_an_error_for_an_unknown_app(monkeypatch):
+    import voice_prompter.tools.apps as apps_module
+
+    monkeypatch.setattr(apps_module, "_list_installed_apps", lambda: ["Safari"])
+    _open, activate_app, _quit = build_app_tools()
+    result = activate_app("definitely not a real installed app")
+    assert "error" in result
+    assert "No installed application" in result["error"]
+
+
+def test_activate_app_runs_an_if_running_then_activate_script(monkeypatch):
+    import voice_prompter.tools.apps as apps_module
+
+    monkeypatch.setattr(apps_module, "_list_installed_apps", lambda: ["TextEdit"])
+
+    captured_command = {}
+
+    class _FakeResult:
+        returncode = 0
+        stderr = ""
+
+    def fake_run(command, **_kwargs):
+        captured_command["value"] = command
+        return _FakeResult()
+
+    monkeypatch.setattr(apps_module.subprocess, "run", fake_run)
+    _open, activate_app, _quit = build_app_tools()
+    result = activate_app("textedit")
+
+    assert result == {"activated": "TextEdit"}
+    assert captured_command["value"] == [
+        "osascript",
+        "-e",
+        'tell application "TextEdit" to if it is running then activate',
+    ]
+
+
+def test_activate_app_reports_a_nonzero_returncode(monkeypatch):
+    import voice_prompter.tools.apps as apps_module
+
+    monkeypatch.setattr(apps_module, "_list_installed_apps", lambda: ["TextEdit"])
+
+    class _FakeResult:
+        returncode = 1
+        stderr = "something went wrong"
+
+    monkeypatch.setattr(apps_module.subprocess, "run", lambda *a, **k: _FakeResult())
+    _open, activate_app, _quit = build_app_tools()
+    result = activate_app("textedit")
+    assert result == {"error": "something went wrong"}
+
+
+def test_quit_app_reports_an_error_for_an_unknown_app(monkeypatch):
+    import voice_prompter.tools.apps as apps_module
+
+    monkeypatch.setattr(apps_module, "_list_installed_apps", lambda: ["Safari"])
+    _open, _activate, quit_app = build_app_tools()
+    result = quit_app("definitely not a real installed app")
+    assert "error" in result
+    assert "No installed application" in result["error"]
+
+
+def test_quit_app_runs_a_quit_script(monkeypatch):
+    import voice_prompter.tools.apps as apps_module
+
+    monkeypatch.setattr(apps_module, "_list_installed_apps", lambda: ["TextEdit"])
+
+    captured_command = {}
+
+    class _FakeResult:
+        returncode = 0
+        stderr = ""
+
+    def fake_run(command, **_kwargs):
+        captured_command["value"] = command
+        return _FakeResult()
+
+    monkeypatch.setattr(apps_module.subprocess, "run", fake_run)
+    _open, _activate, quit_app = build_app_tools()
+    result = quit_app("textedit")
+
+    assert result == {"quit": "TextEdit"}
+    assert captured_command["value"] == [
+        "osascript",
+        "-e",
+        'tell application "TextEdit" to quit',
+    ]
+
+
+def test_quit_app_reports_a_nonzero_returncode(monkeypatch):
+    import voice_prompter.tools.apps as apps_module
+
+    monkeypatch.setattr(apps_module, "_list_installed_apps", lambda: ["TextEdit"])
+
+    class _FakeResult:
+        returncode = 1
+        stderr = "something went wrong"
+
+    monkeypatch.setattr(apps_module.subprocess, "run", lambda *a, **k: _FakeResult())
+    _open, _activate, quit_app = build_app_tools()
+    result = quit_app("textedit")
     assert result == {"error": "something went wrong"}
 
 

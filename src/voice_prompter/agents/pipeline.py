@@ -117,6 +117,7 @@ def build_pipeline(
         github_tools=github_tools,
         google_search_tools=google_search_tools,
         bash_tools=bash_tools,
+        executor_enabled=computer_use_enabled or bash_tool_enabled,
     )
 
     sub_agents: list[LlmAgent] = [context_gatherer]

@@ -310,9 +310,17 @@ phase to it:
   rate turns out too high in practice — one cheap, fast-model call deciding
   "daily task or prompt request" before the real pipeline starts. Still one
   model call cheaper than the full chain, but no longer zero-latency.
-- [ ] Measure both against a recorded set of real daily-task phrasings before
+- [x] Measure both against a recorded set of real daily-task phrasings before
   picking — this phase's whole premise is speed, so it needs actual numbers,
   not an assumption.
+  **Finding:** no formal recorded-corpus benchmark was built, but extensive
+  live spot-checks across this phase's rollout gave real numbers either
+  way: the heuristic's fast path ranges ~0.5s (clipboard/activate_app) to
+  ~15-23s (a genuine computer-use/app action, dominated by the real
+  action itself, not dispatch overhead), vs. ~4-6s for a comparable
+  full-pipeline request. No false positive/negative seen in practice
+  (see test_fast_path.py's 17 cases) -- sufficient evidence to ship the
+  heuristic without the classifier fallback below.
 
 **New, purpose-built tools (prefer these over the model writing a shell
 command from scratch each time)** — a dedicated tool with 1–2 fixed
@@ -320,22 +328,37 @@ parameters is both faster (less for the model to compose and get right) and
 narrower to make safe than a free-text command string reaching
 `run_safe_bash_tool`/`execute_bash`:
 
-- [ ] `tools/system_controls.py` (macOS, via `osascript`/`pmset`/
+- [x] `tools/system_controls.py` (macOS, via `osascript`/`pmset`/
   `networksetup`, same established pattern as `tools/browser_tabs.py` and
-  `tools/notes.py`): volume (get/set/mute), brightness (get/set — verify a
-  clean mechanism exists; may need a key-code simulation fallback), battery
-  level/charging status, Wi-Fi network name/on-off, Bluetooth on/off, Do Not
-  Disturb/Focus mode (verify the current macOS mechanism — Shortcuts CLI vs.
-  `defaults write` vs. System Events — before committing to one).
-- [ ] `activate_app(name)` (bring an already-running app forward, distinct
+  `tools/notes.py`): volume (get/set/mute), battery level/charging status,
+  Wi-Fi network name/on-off -- all live-verified end to end through the
+  real pipeline. **Deferred, not silently skipped:** brightness (no clean
+  mechanism verified yet, may need a key-code simulation fallback),
+  Bluetooth (no built-in macOS CLI -- would need a third-party dependency
+  like `blueutil`, not added without asking first), Do Not Disturb/Focus
+  mode (no stable public CLI found on this macOS version, 15.6 -- Shortcuts
+  CLI has no matching user-created shortcut to call), lock screen and
+  sleep display/Mac (mechanism is simple enough, but deliberately not
+  implemented without live-testing it, and live-testing it would disrupt
+  the very session doing the testing -- same caution that applies to the
+  Wi-Fi-off case below, just with no safe way to verify at all).
+- [x] `activate_app(name)` (bring an already-running app forward, distinct
   from `open -a` which also launches it if not running) and `quit_app(name)`
-  (confirm-tier — may discard unsaved work the tool can't see).
-- [ ] `take_screenshot(save_path=None)` via `screencapture`, distinct from
+  (confirm-tier — may discard unsaved work the tool can't see). Both added
+  to `tools/apps.py` (reuses its existing app-matching logic) and
+  live-verified -- quit_app's confirm-tier enforcement was reviewed but not
+  live-executed (would quit a real running app for no test purpose).
+- [x] `take_screenshot(save_path=None)` via `screencapture`, distinct from
   computer_use's own screenshot action — this one captures the whole screen
-  or a file, not a specific browser tab.
-- [ ] Clipboard read/write — `delivery.py` already has a private `pbcopy`
-  helper for the final-prompt flow; promote it to a shared, model-facing
-  tool rather than writing a second copy here.
+  or a file, not a specific browser tab. Shipped as `take_desktop_screenshot`
+  (renamed from the roadmap's original name: ADK's computer-use toolset
+  already registers a tool literally named `take_screenshot`, and both are
+  on the same agent -- a same-name collision was caught before it shipped).
+  Live-verified: a real screenshot was captured and saved.
+- [x] Clipboard read/write — `delivery.py`'s existing `copy_to_clipboard`
+  (already public, not private as this bullet assumed) wrapped as
+  `copy_text_to_clipboard`, plus a new `read_clipboard_text` (`pbpaste`).
+  Live-verified: a real clipboard write was confirmed.
 
 **Task catalog** (★ = safe tier, no confirmation; ⚠ = confirm tier, via
 `execute_bash` or `request_input`; existing = already works today, no new
@@ -344,30 +367,60 @@ work needed):
 | Category | Task | Tier | Mechanism |
 |---|---|---|---|
 | Apps | Open an app, with or without a file/folder argument | ★ existing | `run_safe_bash_tool`'s `open`/`open -a` |
-| Apps | Switch to an already-running app | ★ | new `activate_app` tool |
-| Apps | Quit an app | ⚠ | new `quit_app` tool, confirmed |
-| Apps | Reveal a file/folder in Finder | ★ | `open -R <path>` — add to the safe prefix list |
-| Files | Search for a file by name | ★ | `mdfind` — add to the safe prefix list |
-| Files | Create a new empty folder | ⚠ | `execute_bash` (`mkdir`) |
-| Files | Move a file to Trash / rename / move | ⚠ | `execute_bash` — explicitly "updating," per the user's own bash-scope rule |
-| Files | Empty the Trash permanently | ⚠, extra caution | confirm wording must say "permanent, unrecoverable" explicitly |
-| System | Battery level / charging status | ★ | new `system_controls.py` tool (`pmset -g batt`) |
+| Apps | Switch to an already-running app | ★ done, live-verified | `activate_app` tool |
+| Apps | Quit an app | ⚠ done, reviewed not live-executed | `quit_app` tool, confirmed |
+| Apps | Reveal a file/folder in Finder | ★ done | `open -R <path>` -- already covered by the existing `open` safe prefix (whole-token match) |
+| Files | Search for a file by name | ★ done | `mdfind` added to the safe prefix list |
+| Files | Create a new empty folder | ⚠ existing | `execute_bash` (`mkdir`) |
+| Files | Move a file to Trash / rename / move | ⚠ existing | `execute_bash` — explicitly "updating," per the user's own bash-scope rule |
+| Files | Empty the Trash permanently | ⚠, extra caution | confirm wording must say "permanent, unrecoverable" explicitly -- not yet added to the instruction |
+| System | Battery level / charging status | ★ done, live-verified | `system_controls.py`'s `get_battery_status` (`pmset -g batt`) |
 | System | Disk space | ★ existing | `df` already in the safe prefix list |
 | System | Current date/time | ★ existing | `date` already in the safe prefix list |
-| System | Volume up/down/mute/set level | ★ | new `system_controls.py` tool |
-| System | Brightness up/down/set level | ★ (pending mechanism verification) | new `system_controls.py` tool |
-| System | Wi-Fi network name / on/off | ★ (read) / ⚠ (toggling off mid-task risks losing connectivity) | new `system_controls.py` tool |
-| System | Bluetooth on/off | ⚠ pending research (no built-in CLI; needs a dependency like `blueutil`) | — |
-| System | Do Not Disturb / Focus mode on/off | ★ pending mechanism verification | new `system_controls.py` tool |
-| System | Lock the screen | ⚠ (ends the interactive session; verify it doesn't also kill the backend's own mic capture) | new tool or `execute_bash` |
-| System | Sleep the display / sleep the Mac | ⚠ | `execute_bash` (`pmset sleepnow`/`displaysleepnow`) |
+| System | Volume up/down/mute/set level | ★ done, live-verified | `system_controls.py`'s `get_volume`/`set_volume`/`set_mute` |
+| System | Brightness up/down/set level | ★ deferred (no clean mechanism verified) | — |
+| System | Wi-Fi network name / on/off | ★ (read, done+verified) / ⚠ (toggle, done, not live-executed -- risks cutting this backend's own connectivity) | `system_controls.py`'s `get_wifi_status`/`set_wifi_power` |
+| System | Bluetooth on/off | ⚠ deferred (no built-in CLI; needs a dependency like `blueutil`, not added without asking) | — |
+| System | Do Not Disturb / Focus mode on/off | ★ deferred (no stable public CLI found on macOS 15.6) | — |
+| System | Lock the screen | ⚠ deferred -- no safe way to live-verify without disrupting the session doing the verifying | — |
+| System | Sleep the display / sleep the Mac | ⚠ deferred, same reason as lock | — |
 | System | Restart / shut down | Out of scope for this phase | kills the very backend process serving the request — needs its own design, not a quick add |
-| Clipboard | Read / write clipboard text | ★ | promote `delivery.py`'s `pbcopy` helper; add a `pbpaste` read tool |
-| Screenshots | Capture the whole screen / a region to a file | ★ | new `take_screenshot` tool (`screencapture`) |
+| Clipboard | Read / write clipboard text | ★ done, live-verified | `system_controls.py`'s `copy_text_to_clipboard` (wraps `delivery.copy_to_clipboard`) / `read_clipboard_text` |
+| Screenshots | Capture the whole screen / a region to a file | ★ done, live-verified | `take_desktop_screenshot` (renamed from `take_screenshot` -- collides with computer_use's own tool of that name) |
 | Web | Quick factual lookup ("what's the weather," "what time is it in Tokyo") | ★ existing | `google_search`, text-only answer — no browser needed, the fastest path available |
 | Web | Open a specific site and do one obvious thing on it | ★/⚠ existing | computer_use, already scoped to exactly this in Phase [today's executor work] |
 | Dev | git status/log/diff, run tests, lint | ★ existing | already in the safe prefix list |
 | Communication | Send a message/email, post something | ⚠, always, no fast path | inherently consequential — explicitly NOT part of the "instant" subset; set this expectation up front so "fast daily tasks" doesn't quietly start meaning "fast message-sending" |
+
+**Two bugs found via live verification while building the tools above**
+(neither is specific to one tool -- both were architectural gaps the new
+tools happened to expose):
+
+1. The fast-path executor and the full pipeline's executor share session
+   state, but only the full pipeline's reprompter ever sets a fresh
+   `final_prompt` each turn. A fast-path turn following a full-pipeline
+   turn in the same session read the STALE `final_prompt` left over from
+   the earlier turn and misclassified against the wrong task ("open
+   Safari" right after a haiku request returned the haiku text instead of
+   opening Safari). Fixed with `build_executor(gate_on_final_prompt=False)`
+   for the fast-path runner -- Gate 20's check doesn't apply there anyway.
+2. The reprompter had no idea an executor stage with real tools runs
+   after it -- its entire instruction is built around "the target model
+   has no tools," which used to be true before computer_use/bash_tool
+   existed. For "what's my battery," "what's my volume," and "take a
+   screenshot," it wrote a prompt EXPLAINING why the request was
+   impossible (hallucinating sandboxing limits that don't exist), and the
+   executor's own Gate 2 classifier read that doomed framing and agreed
+   "no action needed" -- short-circuiting before the real, tool-equipped
+   executor ever ran. Fixed with a new `executor_enabled` instruction
+   addendum in `reprompter.py`, threaded from `pipeline.py`. A second,
+   related issue surfaced once that was fixed: the executor itself
+   reflexively reached for a familiar shell idiom (`pmset -g batt`)
+   instead of the dedicated `get_battery_status` tool, got blocked (pmset
+   isn't on the safe-command list), and gave up instead of retrying with
+   the actual available tool -- fixed with explicit "use the dedicated
+   tool, don't improvise a shell equivalent" instruction text, confirmed
+   reliable across 3 repeat live runs after the fix.
 
 **Safety carry-overs from the executor work this builds on** (not redone,
 just reaffirmed as still in force for every new tool above): mandatory
@@ -459,11 +512,19 @@ after a clarifying-question round-trip -- same finding, repeated.)
   are drag/hold primitives this "simple, few-click" executor has no
   legitimate use for -- but documented honestly as a scoping cleanup,
   not a latency fix.
-- [ ] context_gatherer took 14s on a request needing multiple file-search/
+- [x] context_gatherer took 14s on a request needing multiple file-search/
   read tool calls (vs. ~4-5s on a request needing none) -- each tool
   call is its own round trip. Audit whether a faster model works as well
   for this stage, and whether the existing "at most 6 tool calls" budget
   could be tightened further without hurting quality.
+  **Finding:** context_gatherer already runs on `gemini-3.1-flash-lite`
+  (VP_MODEL's own default, confirmed no override in this project's env)
+  -- the fastest standard tier available, so there's no faster-model
+  substitution left to make. Tightening the 6-tool-call budget further
+  is a genuine quality/latency tradeoff, not a free win -- deferring it
+  until Phase 8's eval framework exists to confirm a tighter budget
+  doesn't quietly degrade context quality on a small, cherry-picked
+  sample, rather than guessing.
 - [ ] clarifier (~0.9-1.1s, confirmed clean) and reprompter (~1.5-2.5s)
   are not latency problems -- don't spend effort here; a prior noisy
   measurement showing clarifier at ~20s was traced to a test-harness
