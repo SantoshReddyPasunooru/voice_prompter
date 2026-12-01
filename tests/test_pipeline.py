@@ -256,6 +256,46 @@ def test_bash_tool_enabled_gives_reprompter_the_safe_tool_too(allow_list):
     assert len(reprompter.tools) == 1
 
 
+def test_context_gatherers_shared_bash_tool_cannot_open_anything(allow_list, tmp_path):
+    # Live-verified bug: context_gatherer's own tool call could open the
+    # very app the user asked about while "just gathering context,"
+    # before the executor -- whose job is taking the action and
+    # reporting it -- ever ran. Its shared instance must refuse "open".
+    # Never reaches subprocess.run (rejected before that point), so no
+    # mocking needed -- unlike the executor's own instance below.
+    pipeline = build_pipeline(
+        "gemini-3.1-flash-lite", allow_list, bash_tool_enabled=True, computer_use_enabled=True
+    )
+    context_gatherer = get_sub_agent(pipeline, "context_gatherer")
+    run_safe_bash_tool = next(
+        t for t in context_gatherer.tools if t.__name__ == "run_safe_bash_tool"
+    )
+    result = run_safe_bash_tool("open -a TextEdit", str(tmp_path))
+    assert "error" in result
+
+
+def test_executors_own_bash_tool_can_still_open_things(allow_list, tmp_path, monkeypatch):
+    # subprocess.run is mocked -- this must NOT actually open a real app
+    # during a test run.
+    import voice_prompter.tools.bash as bash_module
+
+    class _FakeResult:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    monkeypatch.setattr(bash_module.subprocess, "run", lambda *a, **k: _FakeResult())
+    pipeline = build_pipeline(
+        "gemini-3.1-flash-lite", allow_list, bash_tool_enabled=True, computer_use_enabled=True
+    )
+    executor = get_sub_agent(pipeline, "executor")
+    run_safe_bash_tool = next(
+        t for t in executor.tools if getattr(t, "__name__", None) == "run_safe_bash_tool"
+    )
+    result = run_safe_bash_tool("open -a TextEdit", str(tmp_path))
+    assert "error" not in result
+
+
 def test_bash_tool_enabled_executor_has_both_tiers(allow_list):
     # request_input + build_app_tools (3) + build_system_control_tools
     # (11) + run_safe_bash_tool + execute_bash, no computer_use toolset

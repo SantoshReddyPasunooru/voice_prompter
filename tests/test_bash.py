@@ -83,6 +83,49 @@ def test_safe_bash_tool_reports_a_nonzero_returncode(allow_list, tmp_path):
     assert result["returncode"] != 0
 
 
+def test_safe_bash_tool_allows_open_by_default(allow_list, tmp_path, monkeypatch):
+    # subprocess.run is mocked -- this must NOT actually open a real app
+    # during a test run.
+    import voice_prompter.tools.bash as bash_module
+
+    class _FakeResult:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    monkeypatch.setattr(bash_module.subprocess, "run", lambda *a, **k: _FakeResult())
+    (run_safe_bash_tool,) = build_safe_bash_tools(allow_list)
+    result = run_safe_bash_tool("open -a TextEdit", str(tmp_path))
+    assert "error" not in result
+
+
+def test_safe_bash_tool_refuses_open_when_include_open_is_false(allow_list, tmp_path):
+    # Live-verified bug: context_gatherer/clarifier/reprompter's shared
+    # instance (pipeline.py passes include_open=False) must not be able
+    # to silently open/launch something while "just gathering context"
+    # -- that's a real action, and only the executor should take it (and
+    # correctly report having done so).
+    (run_safe_bash_tool,) = build_safe_bash_tools(allow_list, include_open=False)
+    result = run_safe_bash_tool("open -a TextEdit", str(tmp_path))
+    assert "error" in result
+    assert "safe list" in result["error"]
+
+
+def test_safe_bash_tool_still_allows_reads_when_include_open_is_false(allow_list, tmp_path):
+    (run_safe_bash_tool,) = build_safe_bash_tools(allow_list, include_open=False)
+    (tmp_path / "hello.txt").write_text("hi")
+    result = run_safe_bash_tool("ls", str(tmp_path))
+    assert "error" not in result
+    assert "hello.txt" in result["stdout"]
+
+
+def test_safe_bash_tool_docstring_reflects_include_open(allow_list):
+    (with_open,) = build_safe_bash_tools(allow_list)
+    (without_open,) = build_safe_bash_tools(allow_list, include_open=False)
+    assert "open" in with_open.__doc__
+    assert "Does NOT include `open`" in without_open.__doc__
+
+
 def test_build_confirmed_bash_tool_returns_an_execute_bash_tool(allow_list):
     tool = build_confirmed_bash_tool(allow_list)
     assert isinstance(tool, ExecuteBashTool)

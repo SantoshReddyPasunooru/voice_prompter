@@ -92,12 +92,26 @@ def build_pipeline(
     given to the other three agents too, same as every other read-only
     connector; its confirm-everything tier is executor-only, same as
     computer_use.
+
+    This shared instance is built with include_open=False -- live-
+    verified bug: "open"/"open -a" is on that safe-read tier's list (not
+    a read, but not destructive either), which let context_gatherer
+    silently open the very app/file the user asked about while just
+    "gathering context," before the executor (whose job is taking that
+    action and reporting it) ever got a chance to. The user would see
+    the action genuinely happen, but still hear the generic "copied
+    your prompt to clipboard" line, since action-attribution only ever
+    considers the executor. The executor's own, separate
+    build_safe_bash_tools call (inside build_executor) is unaffected --
+    opening things is squarely its job.
     """
     browser_tools = build_browser_tools(browser_deny_list) if browser_enabled else None
     notes_tools = build_notes_tools() if notes_enabled else None
     github_tools = build_github_tools(allow_list) if github_enabled else None
     google_search_tools = build_google_search_tools() if google_search_enabled else None
-    bash_tools = build_safe_bash_tools(allow_list) if bash_tool_enabled else None
+    bash_tools = (
+        build_safe_bash_tools(allow_list, include_open=False) if bash_tool_enabled else None
+    )
 
     context_gatherer = build_context_gatherer(
         model_name,
