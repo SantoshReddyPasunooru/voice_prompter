@@ -258,11 +258,11 @@ def test_bash_tool_enabled_gives_reprompter_the_safe_tool_too(allow_list):
 
 def test_bash_tool_enabled_executor_has_both_tiers(allow_list):
     # request_input + build_app_tools (3) + build_system_control_tools
-    # (9) + run_safe_bash_tool + execute_bash, no computer_use toolset
+    # (11) + run_safe_bash_tool + execute_bash, no computer_use toolset
     # since computer_use_enabled defaults False here.
     pipeline = build_pipeline("gemini-3.1-flash-lite", allow_list, bash_tool_enabled=True)
     executor = get_sub_agent(pipeline, "executor")
-    assert len(executor.tools) == 15
+    assert len(executor.tools) == 17
     tool_names = {getattr(t, "name", None) or getattr(t, "__name__", None) for t in executor.tools}
     assert tool_names == {
         "adk_request_input",
@@ -275,6 +275,8 @@ def test_bash_tool_enabled_executor_has_both_tiers(allow_list):
         "set_mute",
         "get_wifi_status",
         "set_wifi_power",
+        "sleep_display",
+        "lock_screen",
         "take_desktop_screenshot",
         "copy_text_to_clipboard",
         "read_clipboard_text",
@@ -292,9 +294,9 @@ def test_computer_use_and_bash_tool_together_give_executor_everything(allow_list
     )
     executor = get_sub_agent(pipeline, "executor")
     # request_input (1) + computer_use toolset (1) + build_app_tools (3)
-    # + build_system_control_tools (9) + run_safe_bash_tool (1) +
-    # execute_bash (1) = 16
-    assert len(executor.tools) == 16
+    # + build_system_control_tools (11) + run_safe_bash_tool (1) +
+    # execute_bash (1) = 18
+    assert len(executor.tools) == 18
 
 
 def test_context_gatherer_clarifier_reprompter_share_browser_and_notes_tools(allow_list):

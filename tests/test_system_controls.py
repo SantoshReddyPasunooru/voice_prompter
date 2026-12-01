@@ -7,9 +7,9 @@ def _tools_by_name() -> dict:
     return {fn.__name__: fn for fn in build_system_control_tools()}
 
 
-def test_build_system_control_tools_returns_nine_tools():
+def test_build_system_control_tools_returns_eleven_tools():
     tools = build_system_control_tools()
-    assert len(tools) == 9
+    assert len(tools) == 11
 
 
 class _FakeResult:
@@ -125,6 +125,61 @@ def test_set_wifi_power_runs_the_expected_command(monkeypatch):
     result = _tools_by_name()["set_wifi_power"](False)
     assert result == {"power": "off"}
     assert captured["command"] == ["networksetup", "-setairportpower", "en0", "off"]
+
+
+def test_sleep_display_runs_the_expected_command(monkeypatch):
+    import voice_prompter.tools.system_controls as module
+
+    captured = {}
+
+    def fake_run(command, **_kwargs):
+        captured["command"] = command
+        return _FakeResult()
+
+    monkeypatch.setattr(module.subprocess, "run", fake_run)
+    result = _tools_by_name()["sleep_display"]()
+    assert result == {"slept": True}
+    assert captured["command"] == ["pmset", "displaysleepnow"]
+
+
+def test_sleep_display_reports_a_nonzero_returncode(monkeypatch):
+    import voice_prompter.tools.system_controls as module
+
+    monkeypatch.setattr(
+        module.subprocess,
+        "run",
+        lambda *a, **k: _FakeResult(returncode=1, stderr="failed"),
+    )
+    result = _tools_by_name()["sleep_display"]()
+    assert result == {"error": "failed"}
+
+
+def test_lock_screen_runs_the_expected_command(monkeypatch):
+    import voice_prompter.tools.system_controls as module
+
+    captured = {}
+
+    def fake_run(command, **_kwargs):
+        captured["command"] = command
+        return _FakeResult()
+
+    monkeypatch.setattr(module.subprocess, "run", fake_run)
+    result = _tools_by_name()["lock_screen"]()
+    assert result == {"locked": True}
+    assert captured["command"][-1] == "-suspend"
+    assert "CGSession" in captured["command"][0]
+
+
+def test_lock_screen_reports_a_nonzero_returncode(monkeypatch):
+    import voice_prompter.tools.system_controls as module
+
+    monkeypatch.setattr(
+        module.subprocess,
+        "run",
+        lambda *a, **k: _FakeResult(returncode=1, stderr="failed"),
+    )
+    result = _tools_by_name()["lock_screen"]()
+    assert result == {"error": "failed"}
 
 
 def test_take_desktop_screenshot_uses_the_default_desktop_path(monkeypatch):

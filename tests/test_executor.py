@@ -46,9 +46,9 @@ def test_build_executor_has_request_input_computer_use_and_app_tools():
     # build_executor() call now includes all of them too, alongside
     # request_input and the computer_use toolset: request_input (1) +
     # computer_use toolset (1) + build_app_tools (3) +
-    # build_system_control_tools (9) = 14.
+    # build_system_control_tools (11) = 16.
     agent = build_executor()
-    assert len(agent.tools) == 14
+    assert len(agent.tools) == 16
 
 
 def test_build_executor_instruction_prefers_dedicated_tools_over_shell_equivalents():
@@ -207,8 +207,8 @@ def test_build_executor_with_bash_only_omits_computer_use_toolset(allow_list):
         allow_list=allow_list, computer_use_enabled=False, bash_tool_enabled=True
     )
     # request_input (1) + build_app_tools (3) + build_system_control_tools
-    # (9) + run_safe_bash_tool (1) + execute_bash (1) = 15.
-    assert len(agent.tools) == 15
+    # (11) + run_safe_bash_tool (1) + execute_bash (1) = 17.
+    assert len(agent.tools) == 17
 
 
 def test_build_executor_with_neither_enabled_has_only_request_input(allow_list):
@@ -223,9 +223,9 @@ def test_build_executor_bash_tool_enabled_without_allow_list_adds_only_the_app_t
     # (none of them are scoped to a project), so they're still added even
     # without allow_list -- only the two shell tiers (which do need a
     # root) get skipped: request_input (1) + build_app_tools (3) +
-    # build_system_control_tools (9) = 13.
+    # build_system_control_tools (11) = 15.
     agent = build_executor(allow_list=None, computer_use_enabled=False, bash_tool_enabled=True)
-    assert len(agent.tools) == 13
+    assert len(agent.tools) == 15
 
 
 def test_enforce_action_budget_locks_to_bash_after_first_bash_call():

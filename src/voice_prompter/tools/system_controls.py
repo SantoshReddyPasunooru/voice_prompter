@@ -1,9 +1,16 @@
 """macOS system controls for Phase 19's daily-task fast path (roadmap_
-jarvis_ui.md, "Action layer") -- battery status, volume, Wi-Fi, a whole-
-screen screenshot, and clipboard read/write. All read-only or trivially
-reversible (set_wifi_power(False) is the one exception -- see its own
-docstring), so none of these need the confirm-tier mechanism quit_app
-(tools/apps.py) uses.
+jarvis_ui.md, "Action layer") -- battery status, volume, Wi-Fi, display
+sleep/lock, a whole-screen screenshot, and clipboard read/write. Most are
+read-only or trivially reversible; set_wifi_power(False), sleep_display,
+and lock_screen are the exceptions (see their own docstrings) and need
+the same confirm-tier instruction mechanism quit_app (tools/apps.py)
+uses -- enforced in executor.py's instruction, not here.
+
+sleep_display and lock_screen were implemented from documented macOS
+mechanisms (`pmset displaysleepnow`, CGSession -suspend) but deliberately
+NOT live-tested: either would have disrupted the very session being used
+to verify it. Covered by unit tests only -- the live round-trip is
+unverified.
 
 Do NOT need an AllowList: none of these are scoped to a project root the
 way file tools are -- they act on the machine itself, not a project.
@@ -154,6 +161,53 @@ def build_system_control_tools() -> list[Callable]:
             return {"error": result.stderr.strip() or "Failed to change Wi-Fi power."}
         return {"power": value}
 
+    def sleep_display() -> dict:
+        """Puts the display to sleep (not the whole Mac) via `pmset
+        displaysleepnow`. CONSEQUENTIAL: the user loses visual feedback
+        immediately -- always confirm with the user (request_input)
+        first. NOT live-tested against a real display during development
+        (would have blanked the very screen being used to verify it) --
+        implemented from the documented `pmset` command and covered by
+        unit tests only; the live round-trip is unverified."""
+        try:
+            result = subprocess.run(
+                ["pmset", "displaysleepnow"],
+                capture_output=True,
+                text=True,
+                timeout=_OSASCRIPT_TIMEOUT_SECONDS,
+            )
+        except subprocess.TimeoutExpired:
+            return {"error": "Sleeping the display timed out."}
+        if result.returncode != 0:
+            return {"error": result.stderr.strip() or "Failed to sleep the display."}
+        return {"slept": True}
+
+    def lock_screen() -> dict:
+        """Locks the screen immediately, requiring the user's password
+        (or biometric) to get back in. CONSEQUENTIAL and harder to walk
+        back than sleep_display -- always confirm with the user
+        (request_input) first. NOT live-tested (would have locked the
+        very session being used to verify it, including whatever this
+        backend's own mic capture needs -- the exact risk
+        roadmap_jarvis_ui.md flagged as unverified); implemented from
+        the documented CGSession mechanism and covered by unit tests
+        only."""
+        cgsession = (
+            "/System/Library/CoreServices/Menu Extras/User.menu/Contents/Resources/CGSession"
+        )
+        try:
+            result = subprocess.run(
+                [cgsession, "-suspend"],
+                capture_output=True,
+                text=True,
+                timeout=_OSASCRIPT_TIMEOUT_SECONDS,
+            )
+        except subprocess.TimeoutExpired:
+            return {"error": "Locking the screen timed out."}
+        if result.returncode != 0:
+            return {"error": result.stderr.strip() or "Failed to lock the screen."}
+        return {"locked": True}
+
     def take_desktop_screenshot(save_path: str | None = None) -> dict:
         """Captures the whole screen to a PNG file -- distinct from
         computer_use's own `take_screenshot` action, which only captures
@@ -216,6 +270,8 @@ def build_system_control_tools() -> list[Callable]:
         set_mute,
         get_wifi_status,
         set_wifi_power,
+        sleep_display,
+        lock_screen,
         take_desktop_screenshot,
         copy_text_to_clipboard,
         read_clipboard_text,

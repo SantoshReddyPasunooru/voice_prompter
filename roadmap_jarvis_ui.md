@@ -373,17 +373,18 @@ work needed):
 | Files | Search for a file by name | ★ done | `mdfind` added to the safe prefix list |
 | Files | Create a new empty folder | ⚠ existing | `execute_bash` (`mkdir`) |
 | Files | Move a file to Trash / rename / move | ⚠ existing | `execute_bash` — explicitly "updating," per the user's own bash-scope rule |
-| Files | Empty the Trash permanently | ⚠, extra caution | confirm wording must say "permanent, unrecoverable" explicitly -- not yet added to the instruction |
+| Files | Empty the Trash permanently | ⚠, extra caution, done | explicit "PERMANENT and UNRECOVERABLE" wording added to the executor's confirmation instruction |
 | System | Battery level / charging status | ★ done, live-verified | `system_controls.py`'s `get_battery_status` (`pmset -g batt`) |
 | System | Disk space | ★ existing | `df` already in the safe prefix list |
 | System | Current date/time | ★ existing | `date` already in the safe prefix list |
 | System | Volume up/down/mute/set level | ★ done, live-verified | `system_controls.py`'s `get_volume`/`set_volume`/`set_mute` |
-| System | Brightness up/down/set level | ★ deferred (no clean mechanism verified) | — |
+| System | Brightness up/down/set level | ★ deferred -- still not shipped | System Events key codes 144/145 execute without error (confirmed live), but there's no way to visually confirm they actually change backlight brightness, or to read a current level at all, without a private framework or a visible screen to check -- shipping an unverifiable tool felt worse than leaving this deferred |
 | System | Wi-Fi network name / on/off | ★ (read, done+verified) / ⚠ (toggle, done, not live-executed -- risks cutting this backend's own connectivity) | `system_controls.py`'s `get_wifi_status`/`set_wifi_power` |
 | System | Bluetooth on/off | ⚠ deferred (no built-in CLI; needs a dependency like `blueutil`, not added without asking) | — |
 | System | Do Not Disturb / Focus mode on/off | ★ deferred (no stable public CLI found on macOS 15.6) | — |
-| System | Lock the screen | ⚠ deferred -- no safe way to live-verify without disrupting the session doing the verifying | — |
-| System | Sleep the display / sleep the Mac | ⚠ deferred, same reason as lock | — |
+| System | Lock the screen | ⚠ done, implemented from CGSession -- NOT live-executed (would lock the session doing the verifying; the mic-capture risk roadmap flagged stays unverified) | `system_controls.py`'s `lock_screen` |
+| System | Sleep the display | ⚠ done, implemented from `pmset displaysleepnow` -- NOT live-executed, same reason as lock | `system_controls.py`'s `sleep_display` |
+| System | Sleep the Mac | Out of scope, folded into the row above's reasoning | — |
 | System | Restart / shut down | Out of scope for this phase | kills the very backend process serving the request — needs its own design, not a quick add |
 | Clipboard | Read / write clipboard text | ★ done, live-verified | `system_controls.py`'s `copy_text_to_clipboard` (wraps `delivery.copy_to_clipboard`) / `read_clipboard_text` |
 | Screenshots | Capture the whole screen / a region to a file | ★ done, live-verified | `take_desktop_screenshot` (renamed from `take_screenshot` -- collides with computer_use's own tool of that name) |

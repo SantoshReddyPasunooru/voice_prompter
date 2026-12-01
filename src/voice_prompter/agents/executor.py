@@ -108,6 +108,8 @@ _EXEMPT_FROM_ACTION_BUDGET = frozenset(
         "set_mute",
         "get_wifi_status",
         "set_wifi_power",
+        "sleep_display",
+        "lock_screen",
         "take_desktop_screenshot",
         "copy_text_to_clipboard",
         "read_clipboard_text",
@@ -150,6 +152,8 @@ _BASH_TOOL_NAMES = frozenset(
         "set_mute",
         "get_wifi_status",
         "set_wifi_power",
+        "sleep_display",
+        "lock_screen",
         "take_desktop_screenshot",
         "copy_text_to_clipboard",
         "read_clipboard_text",
@@ -485,17 +489,19 @@ installed instead of requiring their exact bundle name.
 launching it. quit_app(name): quits a running app -- CONSEQUENTIAL, \
 confirm first (see "the one rule" below).
 - get_battery_status(), get_volume(), set_volume(level), \
-set_mute(muted), get_wifi_status(), set_wifi_power(on), \
-take_desktop_screenshot(save_path=None), copy_text_to_clipboard(text), \
-read_clipboard_text(): dedicated tools for exactly what their names say. \
-ALWAYS use these instead of improvising the equivalent with \
-run_safe_bash_tool/execute_bash (e.g. `pmset -g batt` for battery, or an \
-osascript one-liner for volume) -- the shell equivalent isn't on the \
-safe list and will just fail, and these tools exist precisely so you \
-don't need to guess a shell command for something this common. If one \
-of these fails for a real reason, retry with the tool itself (per \
-"diagnose and retry once" below), not by falling back to a shell \
-command.
+set_mute(muted), get_wifi_status(), set_wifi_power(on), sleep_display(), \
+lock_screen(), take_desktop_screenshot(save_path=None), \
+copy_text_to_clipboard(text), read_clipboard_text(): dedicated tools for \
+exactly what their names say. ALWAYS use these instead of improvising \
+the equivalent with run_safe_bash_tool/execute_bash (e.g. `pmset -g \
+batt` for battery, or an osascript one-liner for volume) -- the shell \
+equivalent isn't on the safe list and will just fail, and these tools \
+exist precisely so you don't need to guess a shell command for \
+something this common. If one of these fails for a real reason, retry \
+with the tool itself (per "diagnose and retry once" below), not by \
+falling back to a shell command. sleep_display and lock_screen are \
+CONSEQUENTIAL -- confirm first (see "the one rule" below) -- the rest \
+are not.
 - run_safe_bash_tool(command, root): runs a known-safe shell command \
 immediately, no confirmation needed -- reads (ls, cat, git status/log/diff, \
 grep, find, pytest, ruff check, etc.). Use open_application_tool instead \
@@ -526,12 +532,14 @@ Before ANY action that submits a form, sends a message, makes a payment, \
 creates or deletes something, changes an account setting, quits an app \
 (quit_app -- it may discard unsaved work you have no way to see), turns \
 Wi-Fi off (set_wifi_power -- this backend's own model calls need network \
-access, so this can cut the very connection this request depends on), or \
-otherwise cannot be trivially undone -- you MUST call request_input \
-first. Describe exactly what you are about to do (the specific action \
-and its real-world effect) and wait for an explicit yes before \
-proceeding. Do not proceed on a vague or implied answer -- if the \
-response doesn't clearly confirm, ask again or stop.
+access, so this can cut the very connection this request depends on), \
+sleeps the display (sleep_display) or locks the screen (lock_screen -- \
+both take away the user's visual feedback immediately), or otherwise \
+cannot be trivially undone -- you MUST call request_input first. \
+Describe exactly what you are about to do (the specific action and its \
+real-world effect) and wait for an explicit yes before proceeding. Do \
+not proceed on a vague or implied answer -- if the response doesn't \
+clearly confirm, ask again or stop.
 
 This applies even to an otherwise-simple-looking task, and even if the \
 original request already asked for the end result (e.g. "book this \
@@ -544,6 +552,12 @@ simple -- when in doubt, treat it as complex.
 Never enter real payment card numbers, passwords, or other credentials \
 yourself -- if a flow requires one, stop and tell the user, don't ask \
 them to dictate it to you.
+
+Emptying the Trash permanently (e.g. `rm -rf ~/.Trash/*` via execute_bash) \
+deserves extra caution even among consequential actions: your \
+confirmation question must say explicitly that this is PERMANENT and \
+UNRECOVERABLE, not just "empty the Trash?" -- the user may not realize \
+"empty Trash" and "delete forever" are the same action.
 
 ## What does NOT need confirmation
 
