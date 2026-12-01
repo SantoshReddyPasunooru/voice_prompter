@@ -545,3 +545,194 @@ numbers recorded here or in Asana -- not just "should be faster" --
 and a plain prompt-crafting request with no action needed completes in
 roughly the ~6-7s the executor-skipped baseline already showed is
 achievable, not the 100+ seconds today's default config currently costs.
+
+## UI modes
+
+### Phase 21 — Action/Prompt mode toggle
+
+**Goal:** a visible slider in the desktop panel lets the user explicitly
+choose, for upcoming turns, whether speaking should take direct action
+(Action mode -- carry out steps immediately, the executor's job) or craft
+the best possible prompt (Prompt mode -- gather full context and write a
+polished prompt, the reprompter's job, with the executor stage skipped
+entirely even for something that sounds like an action). When the user
+just speaks without having deliberately set either, the system keeps
+deciding automatically, same as today (Phase 19's heuristic + Phase 20's
+Gate 2 classifier) -- this phase adds an explicit override on top of that
+existing auto-detection, not a replacement for it.
+
+**Tension with Phase 11's own charter (flag, not silently override):**
+Phase 11's Goal states "zero on-screen multiple-choice elements... no
+buttons, no option lists, ever." A persistent mode slider is a real,
+deliberate exception to that -- worth saying out loud before building it,
+not quietly contradicting an earlier decision. Scope the slider as
+minimally as this particular UI can bear (e.g. one small, always-visible
+two-position control, not a settings panel) so it doesn't reopen the door
+to the "buttons and option lists" Phase 11 specifically ruled out.
+
+**Architecture decisions (confirmed with the user before work started):**
+
+- **Hard override, not a soft bias (confirmed).** When the slider is set
+  to Action, EVERY turn routes straight to the executor (bypassing
+  context_gatherer/clarifier/reprompter), regardless of phrasing -- not
+  just the narrow "open X" catalog Phase 19's heuristic already catches.
+  When set to Prompt, EVERY turn goes through the full pipeline with the
+  executor stage disabled for that turn (even "open Chrome" just becomes
+  a crafted prompt about opening Chrome, not a real action).
+- **Three-way control confirmed:** Action / Auto / Prompt, with Auto as
+  the resting/default position where today's existing heuristic/
+  classifier keeps deciding, unchanged.
+- **Action mode stays narrow (confirmed):** it means "skip the prompt-
+  crafting pipeline, go straight to the executor" -- the executor itself
+  keeps its existing scope and tool catalog unchanged. Flipping the
+  slider doesn't unlock new capabilities, just skips to them faster.
+  Live-verified consequence worth knowing: forcing a request well outside
+  that catalog (e.g. "fix the login bug") into the bare executor -- which
+  has zero project context by design -- can make it guess a plausible but
+  wrong tool argument (observed: a bash command with `root="/"`) instead
+  of cleanly declining. The AllowList safety check still blocks it
+  correctly (no actual harmful action occurs) and the user sees an error
+  message rather than silence -- just not as polished as a graceful "I
+  can't do that, here's how" decline. Not fixed in this phase; flagged as
+  a known limitation of the "stay narrow" choice, not a plumbing bug.
+- **Persistence:** sticky until changed, for the life of the window --
+  not persisted across app restarts (no localStorage yet, matching how
+  the session ID itself already resets on every launch).
+
+**Checklist:**
+
+- [x] Frontend: a small, three-position slider/segmented control
+  (`#mode-toggle` in `index.html`/`style.css`) in the desktop panel,
+  styled to fit the existing minimal particle-field aesthetic -- not a
+  settings screen. The one deliberate, scoped exception to Phase 11's
+  "no buttons, no option lists, ever" charter.
+- [x] Frontend: wired into `main.js` (`currentMode`, persists for the
+  window's lifetime) and sent with `audio_start` via `backend.js` -- the
+  only turn-starting message this voice-only UI actually sends;
+  `sendRequest`/`sendAnswer` also accept `mode` for protocol symmetry
+  with text-based callers (test scripts, `cli.py`-style direct use).
+- [x] Protocol: `mode` field added to `request`/`answer`/`audio_start`
+  in `server.py`'s own protocol docstring.
+- [x] Backend routing: `mode` threaded through `server.py` ->
+  `runner.py`. `mode="action"` reuses Phase 19's fast-path runner for
+  ANY text. `mode="prompt"` runs a new third runner
+  (`_get_prompt_only_runner`) -- the full pipeline built with
+  `computer_use_enabled=False, bash_tool_enabled=False`, so the executor
+  stage is structurally absent, not just gated off per-request.
+  `mode=None`/Auto reproduces today's behavior exactly (regression-
+  tested). `PendingClarification.is_fast_path: bool` generalized to
+  `runner_kind: str` ("main"/"fast_path"/"prompt_only") to name all
+  three possible resume origins.
+- [x] Resolved both open architecture questions above before writing the
+  routing code (via explicit user confirmation).
+- [x] Live-verified all three paths against the real server.py over a
+  real WebSocket: an ambiguous-phrasing request in Action mode routed to
+  the executor (and was correctly declined/blocked by the safety check,
+  per the known limitation noted above, rather than silently doing
+  something wrong); an obvious action request ("open Chrome") in Prompt
+  mode produced `final_prompt` (a crafted prompt), never touching the
+  executor; the same request with mode omitted (Auto) correctly took the
+  fast path and returned `action_complete`, confirming zero regression.
+
+**Done when:** flipping the slider to Action and speaking any reasonably
+simple, concrete request (not just "open X" phrasing) results in a real
+action attempt, not a crafted prompt; flipping it to Prompt and asking
+for an obvious action (e.g. "open Chrome") produces a polished prompt
+about doing so rather than actually doing it; and leaving the slider in
+its resting state reproduces today's existing auto-decide behavior with
+no regression. **Confirmed, live-verified against the real pipeline.**
+
+### Phase 22 — Small-talk fast path
+
+**Goal:** casual conversational meta-questions ("can you hear me?", "are
+you there?", "hello") get an instant, natural, direct reply -- not a
+multi-stage pipeline run whose entire job is crafting a *prompt*, which
+small talk was never asking for. Live-verified trigger: "can you hear
+me?" went through the full pipeline (no fast-path/action match), landed
+on context_gatherer, and took long enough that a user reported it as
+"stuck thinking forever" -- all to eventually answer something a direct
+"yes, I can hear you" could answer instantly.
+
+**What was built:**
+
+- [x] `src/voice_prompter/small_talk.py`: one cheap, fast model call
+  (`gemini-3.1-flash-lite`, the same tier as Phase 20's Gate 2
+  classifier) does both the "is this small talk" decision AND generates
+  the reply in a single round trip -- not a separate classify-then-
+  generate pair of calls. Fails open (falls through to the normal
+  pipeline) on any classifier error, same discipline as Gate 2.
+- [x] `runner.py`'s `run_text` consults it first, ahead of the full
+  pipeline entirely, but ONLY when `mode` is Auto (`None`) and Phase
+  19's `is_fast_path_request` heuristic hasn't already claimed the text
+  as an action -- an explicit Action/Prompt mode selection is the user
+  overriding auto-detection entirely, and small talk shouldn't second-
+  guess a deliberate slider choice or pay for a redundant classifier
+  call on something already confidently routed.
+- [x] `RunResult.final_text_source == "small_talk"` reuses the exact
+  same `server.py` branch (and wire message type, `action_complete`)
+  Phase 20 item B already built for the executor's own direct reports --
+  both share "not a crafted prompt, nothing to clipboard-copy," so
+  there was no reason to invent a second message type the client would
+  handle identically anyway.
+
+**Live-verified** against the real server.py over a real WebSocket:
+"Can you hear me?" answered in 3.21s with "Yes, I can hear you loud and
+clear. How can I help you today?" (no pipeline stages at all); "Write a
+haiku about the ocean" still correctly ran the full pipeline (14.49s,
+all four stages, `final_prompt`) -- small talk didn't swallow a genuine
+request; "Open Chrome" still correctly took the fast path and opened it
+(`action_complete`) -- unaffected by this change.
+
+**Done when:** a casual meta-question answers near-instantly with a
+natural reply instead of a multi-stage pipeline run, while genuine
+prompt-crafting and action requests are completely unaffected.
+**Confirmed, live-verified against the real pipeline.**
+
+### Phase 21 follow-up fixes — action misattribution, and a color collision
+
+Two more real bugs, caught live via user reports after Phase 21 shipped:
+
+**1. `context_gatherer` could silently pre-empt the executor's own action.**
+Live-verified trigger: "can you open chatgpt app in desktop for me" in
+Auto mode (doesn't match Phase 19's `is_fast_path_request` -- doesn't
+start with "open ") goes through the full pipeline. `context_gatherer`/
+`clarifier`/`reprompter` share a no-confirmation `run_safe_bash_tool`
+instance whose safe-prefix list included `open`/`open -a` ("not a read,
+but not destructive either" -- a real, user-visible action, not
+context). `context_gatherer` would just open the app itself while
+"gathering context," so by the time the executor ran, there was nothing
+left for it to do -- the real action had already happened, invisibly to
+the action-attribution logic (`runner.py`'s `final_text_source`, which
+only ever considers the executor). Result: the app genuinely opened,
+but the user still heard the generic "I've put your prompt together and
+copied it to the clipboard" line, because the pipeline's own bookkeeping
+had no idea an action had already occurred.
+
+- [x] `tools/bash.py`'s `build_safe_bash_tools` gained `include_open:
+  bool = True`, excluding `open`/`open -a`/`open -R` from the safe-
+  prefix list for that instance when `False` (and updating its
+  model-facing docstring to match, built dynamically per-instance
+  rather than a fixed literal, so it never claims a capability that
+  instance doesn't actually have).
+- [x] `agents/pipeline.py` now builds the shared
+  context_gatherer/clarifier/reprompter instance with
+  `include_open=False`. `agents/executor.py`'s own, separate
+  `build_safe_bash_tools` call (inside `build_executor`) is unaffected
+  -- opening things is squarely its job, and it's the stage that
+  correctly reports on having done so.
+- [x] Live-verified: the same request now correctly returns
+  `action_complete` with "I have opened the ChatGPT application for
+  you." -- not `final_prompt`'s generic clipboard line.
+
+**2. Auto mode's own "thinking" particle color collided with Prompt
+mode's color family.** `MODE_PALETTES.auto.thinking` was violet
+(`0xc48bff`) since before Phase 21's mode-specific palettes existed --
+a leftover from the original single-palette design. Once Prompt mode
+got its own violet/magenta identity, Auto's thinking state became
+visually indistinguishable from "Prompt mode is selected" at a glance,
+even though Auto was the one actually active. Changed to a clean blue
+(`0x3d6fff`) so Auto's whole state progression stays recognizably blue
+throughout, never straying into a hue family another mode owns.
+
+517 backend tests passing, lint clean. Desktop app rebuilt and
+reinstalled with both fixes.
