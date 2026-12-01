@@ -109,14 +109,30 @@ function startBackend() {
     env: { ...process.env, PATH: mergedPath, VP_CLARIFIER_STYLE: "voice" },
   });
 
+  // process.stdout/stderr go nowhere retrievable once launched from
+  // Finder/`open -a` (no attached terminal) -- confirmed live: a reported
+  // "stuck thinking forever" incident had no way to be diagnosed
+  // afterward because nothing had captured what the backend actually did.
+  // app.getPath("logs") is Electron's own standard per-OS logs directory,
+  // keyed by package.json's internal "name" (not productName) --
+  // confirmed live at ~/Library/Logs/voice-prompter-desktop/backend.log
+  // on macOS. Truncated fresh each launch (this session's log only, not
+  // an ever-growing file).
+  const backendLogPath = path.join(app.getPath("logs"), "backend.log");
+  const backendLogStream = fs.createWriteStream(backendLogPath, { flags: "w" });
+  backendLogStream.write(`=== backend started ${new Date().toISOString()} ===\n`);
+
   backendProcess.stdout.on("data", (data) => {
     process.stdout.write(`[backend] ${data}`);
+    backendLogStream.write(data);
   });
   backendProcess.stderr.on("data", (data) => {
     process.stderr.write(`[backend] ${data}`);
+    backendLogStream.write(data);
   });
   backendProcess.on("exit", (code) => {
     console.log(`[backend] exited with code ${code}`);
+    backendLogStream.write(`=== backend exited with code ${code} ${new Date().toISOString()} ===\n`);
     backendProcess = null;
   });
 }
