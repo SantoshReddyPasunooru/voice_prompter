@@ -95,3 +95,51 @@ def test_stub_model_was_actually_restored():
     assert not isinstance(agent.reprompter.model, StubLlm)
     if agent.executor is not None:
         assert not isinstance(agent.executor.model, StubLlm)
+
+
+@pytest.fixture
+def stubbed_fast_path_runner(stubbed_runner, monkeypatch):
+    """Phase 19: _get_fast_path_runner() builds its own, SEPARATE
+    executor LlmAgent instance (not agent.executor) -- stubbing that one
+    too, torn down after the test the same way stubbed_runner tears down
+    the main pipeline's stubs."""
+    from voice_prompter import runner
+
+    runner._fast_path_runner = None
+    fast_runner = runner._get_fast_path_runner()
+    monkeypatch.setattr(fast_runner.agent, "model", StubLlm(model="stub"))
+    yield stubbed_runner
+    runner._fast_path_runner = None
+
+
+async def test_run_text_routes_a_fast_path_request_to_the_bare_executor(
+    stubbed_fast_path_runner,
+):
+    result = await stubbed_fast_path_runner.run_text("open Spotify")
+    assert result.pending is None
+    assert result.final_text == "stub reply"
+
+
+async def test_fast_path_turn_only_runs_the_executor_agent(stubbed_fast_path_runner):
+    # Confirms the full pipeline's context_gatherer/clarifier/reprompter
+    # never ran for this turn -- only the bare executor agent's name
+    # shows up as an event author in session history.
+    session_id = "fast-path-session"
+    await stubbed_fast_path_runner.run_text("open Spotify", session_id=session_id)
+
+    runner_instance = stubbed_fast_path_runner._get_runner()
+    session = await runner_instance.session_service.get_session(
+        app_name=stubbed_fast_path_runner.app.name, user_id="local", session_id=session_id
+    )
+    authors = {event.author for event in session.events if event.author != "user"}
+    assert authors == {"executor"}
+
+
+async def test_run_text_still_uses_the_full_pipeline_for_a_non_fast_path_request(
+    stubbed_fast_path_runner,
+):
+    # A request that doesn't match is_fast_path_request must be
+    # completely unaffected by the fast-path runner existing at all.
+    result = await stubbed_fast_path_runner.run_text("fix the login bug")
+    assert result.pending is None
+    assert result.final_text == "stub reply"

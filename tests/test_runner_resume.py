@@ -124,6 +124,12 @@ async def test_drive_returns_pending_when_request_input_called():
     )
 
 
+async def test_drive_propagates_is_fast_path_onto_the_pending_object():
+    runner = _FakeRunner([_pending_input_event("pick a or b", call_id="call-42")])
+    result = await _drive(runner, "u", "s", _dummy_content(), is_fast_path=True)
+    assert result.pending.is_fast_path is True
+
+
 async def test_drive_pending_takes_priority_even_with_trailing_final_text():
     # A real run emits intermediate events (e.g. context_gatherer's own
     # final response) before the clarifier's pause — pending must win
@@ -240,6 +246,46 @@ async def test_resume_with_answer_sends_confirmed_bool_for_request_confirmation(
     assert fr.id == "c2"
     assert fr.name == "adk_request_confirmation"
     assert fr.response == {"confirmed": True}
+
+
+async def test_resume_with_answer_uses_the_full_pipeline_runner_by_default(monkeypatch):
+    import voice_prompter.runner as runner_module
+
+    full_pipeline_runner = _FakeRunner([_text_event("done")])
+    fast_path_runner = _FakeRunner([_text_event("done")])
+    monkeypatch.setattr(runner_module, "_get_runner", lambda: full_pipeline_runner)
+    monkeypatch.setattr(runner_module, "_get_fast_path_runner", lambda: fast_path_runner)
+
+    pending = PendingClarification(call_id="c1", call_name="adk_request_input", question="q?")
+    await runner_module.resume_with_answer("an answer", pending, user_id="u", session_id="s")
+
+    assert len(full_pipeline_runner.new_messages) == 1
+    assert len(fast_path_runner.new_messages) == 0
+
+
+async def test_resume_with_answer_uses_the_fast_path_runner_when_pending_says_so(monkeypatch):
+    # Phase 19: a pause that happened on the bare executor (no
+    # context_gatherer/clarifier/reprompter in its agent tree) must
+    # resume against that SAME runner -- the full pipeline's
+    # SequentialAgent never ran this turn, so it has nothing to resume
+    # into.
+    import voice_prompter.runner as runner_module
+
+    full_pipeline_runner = _FakeRunner([_text_event("done")])
+    fast_path_runner = _FakeRunner([_text_event("done")])
+    monkeypatch.setattr(runner_module, "_get_runner", lambda: full_pipeline_runner)
+    monkeypatch.setattr(runner_module, "_get_fast_path_runner", lambda: fast_path_runner)
+
+    pending = PendingClarification(
+        call_id="c3",
+        call_name="adk_request_confirmation",
+        question="open it? (yes/no)",
+        is_fast_path=True,
+    )
+    await runner_module.resume_with_answer("yes", pending, user_id="u", session_id="s")
+
+    assert len(fast_path_runner.new_messages) == 1
+    assert len(full_pipeline_runner.new_messages) == 0
 
 
 def test_run_result_dataclasses_are_frozen():

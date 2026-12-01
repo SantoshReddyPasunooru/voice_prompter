@@ -10,6 +10,7 @@ from voice_prompter.agents.executor import (
     _OPENING_SCREENSHOT_BLOCK_RESPONSE,
     _TOOL_CATEGORY_KEY,
     _enforce_action_budget,
+    _gate_or_reset_executor,
     _hostname_brand_slug,
     _installed_app_navigate_block,
     _reset_action_budget,
@@ -49,8 +50,83 @@ def test_build_executor_has_request_input_computer_use_and_app_tools():
 
 def test_build_executor_wires_the_action_budget_callbacks():
     agent = build_executor()
+    assert agent.before_agent_callback is _gate_or_reset_executor
+    assert agent.before_tool_callback is _enforce_action_budget
+
+
+def test_build_executor_can_opt_out_of_the_final_prompt_gate():
+    # Phase 19's fast-path runner builds its own bare executor with no
+    # reprompter in its tree -- _gate_or_reset_executor would read a
+    # STALE final_prompt left in shared session state by an unrelated
+    # earlier full-pipeline turn in the same session (live-verified to
+    # misfire exactly this way). gate_on_final_prompt=False reverts to
+    # the plain reset instead.
+    agent = build_executor(gate_on_final_prompt=False)
     assert agent.before_agent_callback is _reset_action_budget
     assert agent.before_tool_callback is _enforce_action_budget
+
+
+async def test_gate_or_reset_executor_runs_normally_when_no_final_prompt_yet():
+    ctx = _FakeContext()
+    result = await _gate_or_reset_executor(ctx)
+    assert result is None
+    assert ctx.state[_ACTION_COUNT_KEY] == 0
+    assert ctx.state[_TOOL_CATEGORY_KEY] is None
+
+
+async def test_gate_or_reset_executor_short_circuits_when_action_not_needed(monkeypatch):
+    # The Phase 20 fix: a request with no browser/shell relevance used to
+    # still pay for the full computer-use model's own ~99s "nothing to
+    # do" decision -- this skips that model call entirely when the cheap
+    # classifier says it isn't needed, returning final_prompt as this
+    # agent's own output directly.
+    import voice_prompter.agents.executor as executor_module
+
+    async def fake_needs_executor(final_prompt):
+        assert final_prompt == "a finished, non-action prompt"
+        return False
+
+    monkeypatch.setattr(executor_module, "_needs_executor", fake_needs_executor)
+    ctx = _FakeContext(state={"final_prompt": "a finished, non-action prompt"})
+    result = await _gate_or_reset_executor(ctx)
+
+    assert result is not None
+    assert result.parts[0].text == "a finished, non-action prompt"
+    # The budget/category state was never touched -- the real agent run
+    # (and its callbacks) never happens for a short-circuited turn.
+    assert _ACTION_COUNT_KEY not in ctx.state
+
+
+async def test_gate_or_reset_executor_proceeds_normally_when_action_needed(monkeypatch):
+    import voice_prompter.agents.executor as executor_module
+
+    async def fake_needs_executor(final_prompt):
+        return True
+
+    monkeypatch.setattr(executor_module, "_needs_executor", fake_needs_executor)
+    ctx = _FakeContext(state={"final_prompt": "open my project in Cursor"})
+    result = await _gate_or_reset_executor(ctx)
+
+    assert result is None
+    assert ctx.state[_ACTION_COUNT_KEY] == 0
+    assert ctx.state[_TOOL_CATEGORY_KEY] is None
+
+
+async def test_gate_or_reset_executor_fails_open_on_classifier_error(monkeypatch):
+    # A classifier hiccup (rate limit, network blip) must never silently
+    # drop a genuine action request -- fall through to running the real
+    # executor, same as if the classifier had said "yes".
+    import voice_prompter.agents.executor as executor_module
+
+    async def fake_needs_executor(final_prompt):
+        raise RuntimeError("classifier unavailable")
+
+    monkeypatch.setattr(executor_module, "_needs_executor", fake_needs_executor)
+    ctx = _FakeContext(state={"final_prompt": "open my project in Cursor"})
+    result = await _gate_or_reset_executor(ctx)
+
+    assert result is None
+    assert ctx.state[_ACTION_COUNT_KEY] == 0
 
 
 def test_reset_action_budget_zeroes_the_counter():

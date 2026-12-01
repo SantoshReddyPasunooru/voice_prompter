@@ -384,3 +384,87 @@ project-context or clarifying-question overhead, every confirm-tier action
 in the catalog still asks before running, and the full prompt-crafting
 pipeline's behavior is provably unchanged for anything that isn't a daily
 task (same requests, same outputs, before and after this phase).
+
+## Performance
+
+### Phase 20 — Ultra-fast responses
+
+**Goal:** cut end-to-end latency across the whole pipeline -- both the
+"ask something, wait 5-10s, answer the question, wait another 5-10s"
+clarification round-trip, and the "~1 extra minute" computer-use tasks
+cost -- measured and verified, not assumed, the same bar every other
+change in this project has been held to.
+
+**The headline finding, measured directly, not guessed:** the SAME exact
+request ("add a one-line docstring to a function"), through the SAME
+pipeline, differing only in whether computer_use/bash_tool are enabled:
+
+| | Total | Per-stage |
+|---|---|---|
+| computer_use/bash_tool **ON** (today's real config) | **106.47s** | context_gatherer 4.65s, clarifier 0.89s, reprompter 1.66s, **executor 99.27s** |
+| computer_use/bash_tool **OFF** (executor stage skipped) | **6.70s** | context_gatherer 5.51s, clarifier 1.1s |
+
+The executor stage alone adds **~99 seconds of pure overhead** to a
+request that has nothing to do with a browser or a shell -- it only
+needs to conclude "nothing to do here" and pass the reprompter's output
+through unchanged (see agents/executor.py's Step 1). That is a ~16x
+latency increase, paid on *every single request* since computer_use/
+bash_tool were enabled, not just the ones that actually need to act --
+and it alone accounts for the great majority of the "it got slow"
+experience this phase exists to fix. (An earlier, noisier measurement
+without this profiling run's production-matching plugins/memory
+config showed a consistent 48-second-class tax on an unrelated request
+too, and a confirmed clean ~32s version of the same cost appearing again
+after a clarifying-question round-trip -- same finding, repeated.)
+
+- [ ] **Gate the executor stage behind a cheap pre-check (by far the
+  biggest win available).** Don't invoke the computer-use/bash-equipped
+  executor model at all for requests that plainly don't need it --
+  decide first, cheaply (a local heuristic, or a fast/cheap classifier
+  call -- same "measure before picking" discipline as Phase 19's fast-
+  path dispatch, which this shares a mechanism with and should likely
+  be built as one piece of work, not two separate ones). For the common
+  case (a prompt-crafting request with no action needed), this alone
+  should bring total latency back down to roughly the ~6.7s measured
+  with the stage skipped entirely.
+- [ ] Investigate *why* the executor's own "nothing to do" decision costs
+  ~100s in the first place, not just that it does -- candidates to rule
+  in/out: the sheer size of the combined tool schema (full computer-use
+  browser action set + both bash tiers + request_input, all declared on
+  every call regardless of relevance) forcing a lot of token processing
+  before any response; whether this specific preview/GA model call hit
+  a silent retry-with-backoff (tenacity) on a transient server error
+  during measurement, not a reproducible per-call cost. Re-measure
+  without the pre-check fix once isolated, to confirm which it is.
+- [ ] For genuine action tasks (where the executor *should* run): each
+  individual browser/app action still costs a real model+action round
+  trip -- a simple one-tool-call "open TextEdit" task measured at
+  11.62s total, ~5.5s of which was purely the model deciding which tool
+  to call. Investigate `excluded_predefined_functions` to shrink the
+  computer-use action schema to only this project's deliberately narrow
+  "simple operations" subset (see executor.py's own scoping), rather
+  than declaring Gemini's full general-purpose action set on every call.
+- [ ] context_gatherer took 14s on a request needing multiple file-search/
+  read tool calls (vs. ~4-5s on a request needing none) -- each tool
+  call is its own round trip. Audit whether a faster model works as well
+  for this stage, and whether the existing "at most 6 tool calls" budget
+  could be tightened further without hurting quality.
+- [ ] clarifier (~0.9-1.1s, confirmed clean) and reprompter (~1.5-2.5s)
+  are not latency problems -- don't spend effort here; a prior noisy
+  measurement showing clarifier at ~20s was traced to a test-harness
+  memory-service misconfiguration, not a real cost, and is included only
+  as a reminder that a dirty measurement can be badly misleading.
+- [ ] Perceived-latency pass once the real-cost fixes above land: streaming
+  partial text/TTS as it's generated (rather than the user waiting for an
+  entire stage to finish before hearing or seeing anything) would make
+  remaining latency feel shorter even where it can't be cut further --
+  investigate whether the current pipeline/TTS path already supports
+  this or would need restructuring.
+
+**Done when:** the same representative request set measured above
+(unambiguous text request, a clarification round-trip, a simple
+computer-use task) is re-measured after each fix, with before/after
+numbers recorded here or in Asana -- not just "should be faster" --
+and a plain prompt-crafting request with no action needed completes in
+roughly the ~6-7s the executor-skipped baseline already showed is
+achievable, not the 100+ seconds today's default config currently costs.

@@ -17,13 +17,25 @@ ExecuteBashTool) is executor-only, same reasoning as computer_use.
 Deliberately NARROW in scope, not a general task-completion agent: simple,
 few-click operations from a known starting point ("open YouTube and play
 the Breaking Bad trailer", "ask ChatGPT the difference between Celsius
-and Fahrenheit") -- not multi-step workflows. Runs unconditionally as
-this pipeline's last stage whenever computer_use_enabled (no routing
-layer decides whether to invoke it), so its own instruction is also where
-"this request isn't a browser task at all" and "this got more complex
-than expected" both get handled -- passing the reprompter's output
-through untouched, or handing the user manual instructions, rather than
-forcing every request through a browser action it was never asked for.
+and Fahrenheit") -- not multi-step workflows. Its own instruction is also
+where "this request isn't a browser task at all" and "this got more
+complex than expected" both get handled -- passing the reprompter's
+output through untouched, or handing the user manual instructions,
+rather than forcing every request through a browser action it was never
+asked for.
+
+This agent stage is still added unconditionally as the pipeline's last
+step whenever computer_use_enabled/bash_tool_enabled, with no routing
+layer deciding whether to INCLUDE it -- but _gate_or_reset_executor
+(its before_agent_callback) now decides, cheaply, whether its OWN real
+model actually needs to run each turn (Phase 20, roadmap_jarvis_ui.md
+"Performance": this agent's own "nothing to do" decision was measured
+costing ~99 seconds on a request with zero browser/shell relevance,
+dwarfing the rest of the pipeline combined). The instruction's own
+Step 1 ("is this even a browser or shell task?") was always the
+intended first line of defense for this same question -- the gate is
+the mechanical backstop in front of it, same relationship as the action
+budget/category lock are to Step 2's "decline complex tasks" rule.
 
 Uses the same request_input long-running tool the clarifier already
 pauses on (see clarifier.py, runner.py) -- not a new mechanism, just a
@@ -52,13 +64,16 @@ actually bounds the damage when it doesn't.
 
 from __future__ import annotations
 
+import os
 from typing import Any
 from urllib.parse import urlparse
 
+from google import genai
 from google.adk.agents import LlmAgent
 from google.adk.agents.context import Context
 from google.adk.tools import request_input
 from google.adk.tools.base_tool import BaseTool
+from google.genai import types
 
 from voice_prompter.config import resolve_model
 from voice_prompter.tools.apps import _best_match, _list_installed_apps, build_app_tools
@@ -202,6 +217,79 @@ def _reset_action_budget(callback_context: Context) -> None:
     turns instead of applying fresh to each one."""
     callback_context.state[_ACTION_COUNT_KEY] = 0
     callback_context.state[_TOOL_CATEGORY_KEY] = None
+
+
+# Phase 20 (roadmap_jarvis_ui.md, "Performance"): live-measured, this
+# agent's OWN "nothing to do here" decision -- for a request with no
+# browser/shell relevance at all -- cost ~99 SECONDS, dwarfing the rest
+# of the pipeline (context_gatherer+clarifier+reprompter combined: under
+# 7s for the same request). That's the full computer-use model having to
+# process this agent's whole tool schema (every browser action, both
+# bash tiers, request_input) just to conclude "pass the prompt through
+# unchanged" -- paid on EVERY request, not just ones that need action.
+#
+# _needs_executor asks a small, fast, tool-less model that one question
+# directly, bypassing the slow model entirely when the answer is no.
+# gemini-3.1-flash-lite matches the tier already used for clarifier's own
+# "a short decision, not long writing" calls -- this is the same kind of
+# decision. A cached module-level client (tts.py's own pattern) avoids
+# rebuilding one on every turn.
+_NEEDS_ACTION_MODEL = "gemini-3.1-flash-lite"
+
+_NEEDS_ACTION_INSTRUCTION = """\
+Decide whether completing the task below genuinely requires taking a \
+real action right now -- opening an application, interacting with a \
+website, or running a shell command. Writing code, explaining \
+something, or producing text that merely MENTIONS an action (e.g. \
+"write a script that opens a file") does NOT count -- only answer yes \
+if the task itself is asking something to be opened, navigated to, \
+clicked, typed into, or run.
+
+Answer with exactly one word: YES or NO.
+
+Task:
+{task}
+"""
+
+_classifier_client: genai.Client | None = None
+
+
+def _get_classifier_client() -> genai.Client:
+    global _classifier_client
+    if _classifier_client is None:
+        _classifier_client = genai.Client(api_key=os.environ["GOOGLE_API_KEY"])
+    return _classifier_client
+
+
+async def _needs_executor(final_prompt: str) -> bool:
+    response = await _get_classifier_client().aio.models.generate_content(
+        model=_NEEDS_ACTION_MODEL,
+        contents=_NEEDS_ACTION_INSTRUCTION.format(task=final_prompt),
+    )
+    return (response.text or "").strip().lower().startswith("yes")
+
+
+async def _gate_or_reset_executor(callback_context: Context) -> types.Content | None:
+    """before_agent_callback: the Phase 20 fix. Checks the reprompter's
+    final_prompt with the cheap classifier above; if it says no action is
+    needed, returns final_prompt as THIS agent's own output directly --
+    ADK's before_agent_callback semantics skip the real (slow) model call
+    entirely when a callback returns Content (end_invocation_on_content,
+    confirmed empirically before this was built on, not just assumed from
+    reading the source). Fails OPEN, not closed: a classifier error (rate
+    limit, network blip) falls through to running the real executor
+    normally rather than silently dropping a genuine action request."""
+    final_prompt = callback_context.state.get("final_prompt", "")
+    if final_prompt:
+        try:
+            needs_action = await _needs_executor(final_prompt)
+        except Exception:  # noqa: BLE001
+            needs_action = True
+        if not needs_action:
+            return types.Content(role="model", parts=[types.Part.from_text(text=final_prompt)])
+
+    _reset_action_budget(callback_context)
+    return None
 
 
 def _enforce_action_budget(
@@ -453,6 +541,7 @@ def build_executor(
     allow_list: AllowList | None = None,
     computer_use_enabled: bool = True,
     bash_tool_enabled: bool = True,
+    gate_on_final_prompt: bool = True,
 ) -> LlmAgent:
     """Builds the executor LlmAgent -- the pipeline's 4th stage, added
     when computer_use_enabled and/or bash_tool_enabled. Scoped to simple,
@@ -465,6 +554,23 @@ def build_executor(
     root to scope the shell's workspace to) -- defaulting both flags to
     True keeps a bare build_executor() call unchanged for callers that
     don't pass allow_list.
+
+    before_agent_callback is _gate_or_reset_executor by default, not the
+    bare _reset_action_budget -- see its own docstring for the Phase 20
+    latency fix this wires in (a cheap classifier call skips this agent's
+    own real, slow model call entirely for requests that don't need one).
+
+    gate_on_final_prompt=False (Phase 19's fast-path runner) reverts to
+    the bare _reset_action_budget instead. That gate reads
+    callback_context.state["final_prompt"], which is SESSION state --
+    shared with the full pipeline's reprompter stage when a fast-path
+    turn and a full-pipeline turn land in the same session_id. The
+    fast-path tree has no reprompter to ever set a fresh value each turn,
+    so the gate would read a STALE final_prompt left over from an
+    unrelated earlier full-pipeline turn and classify against the wrong
+    task entirely -- live-verified to misfire exactly this way. It's also
+    unnecessary here: is_fast_path_request already only routes genuine
+    "open X" requests to this tree, so the action is always needed.
     """
     tools: list = [request_input]
     if computer_use_enabled:
@@ -487,6 +593,8 @@ def build_executor(
         ),
         instruction=_INSTRUCTION,
         tools=tools,
-        before_agent_callback=_reset_action_budget,
+        before_agent_callback=(
+            _gate_or_reset_executor if gate_on_final_prompt else _reset_action_budget
+        ),
         before_tool_callback=_enforce_action_budget,
     )
