@@ -9,6 +9,20 @@
     <div id="state-label">idle</div>
     <div id="caption"></div>
     <div id="hint">Right ⌘ hold to talk · Left ⌘⌘ hands-free · Esc cancel</div>
+    <!-- Phase 21 ("UI modes"): the one deliberate, scoped exception to
+         Phase 11's "zero on-screen multiple-choice elements... no
+         buttons, no option lists, ever" charter -- a small, always-
+         visible three-position control, not a settings screen.
+         tabindex="-1" takes these out of the native Tab order entirely
+         -- main.js's own keydown handler repurposes Tab as a direct
+         cycle-and-apply shortcut instead, so there's no native focus
+         ring to suppress in the first place. Mouse clicks still work
+         via the click listener, unaffected by tabindex. -->
+    <div id="mode-toggle" role="radiogroup" aria-label="Response mode">
+      <button type="button" data-mode="action" aria-pressed="false" tabindex="-1">Action</button>
+      <button type="button" data-mode="" aria-pressed="true" tabindex="-1">Auto</button>
+      <button type="button" data-mode="prompt" aria-pressed="false" tabindex="-1">Prompt</button>
+    </div>
     <script type="module" src="./main.js"></script>
   </body>
 </html>

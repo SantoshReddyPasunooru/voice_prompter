@@ -32,11 +32,44 @@ import { createFlock } from "./boids.js";
 
 export const PARTICLE_COUNT = 300_000;
 
-const STATE_COLORS = {
-  idle: new THREE.Color(0x4fa0e8),
-  listening: new THREE.Color(0x6fe8ff),
-  thinking: new THREE.Color(0xc48bff),
-  speaking: new THREE.Color(0xeafcff),
+// Phase 21 ("UI modes"): one palette per mode slider position, each its
+// own internally-consistent idle->listening->thinking->speaking
+// progression (richer/darker at idle, brighter toward speaking) --
+// "auto" is the ORIGINAL, unchanged palette (the user's own stated
+// preference for blue), "action" a warm amber/orange family (energetic,
+// "doing"), "prompt" a magenta/hot-pink family (creative, "crafting").
+// Prompt was originally a violet family too, but that read as nearly
+// identical to "auto"'s own violet "thinking" color on screen --
+// shifted to magenta/pink specifically so no mode's palette collides
+// with another mode's "thinking" tone. Keyed by the same mode strings
+// main.js/server.py already use ("action"/"prompt"), with "auto" for
+// the slider's neutral position.
+const MODE_PALETTES = {
+  auto: {
+    idle: new THREE.Color(0x4fa0e8),
+    listening: new THREE.Color(0x6fe8ff),
+    // Was violet (0xc48bff) in the original pre-mode-toggle design --
+    // live-verified bug: that read as near-indistinguishable from
+    // Prompt mode's own violet/magenta family at a glance, so a user in
+    // Auto mode mid-"thinking" could mistake it for Prompt mode being
+    // selected. Auto's whole progression now stays recognizably blue
+    // throughout, never straying into the hue family any other mode
+    // owns.
+    thinking: new THREE.Color(0x3d6fff),
+    speaking: new THREE.Color(0xeafcff),
+  },
+  action: {
+    idle: new THREE.Color(0xe8884f),
+    listening: new THREE.Color(0xffb86f),
+    thinking: new THREE.Color(0xff6f4f),
+    speaking: new THREE.Color(0xfff0ea),
+  },
+  prompt: {
+    idle: new THREE.Color(0xe84fc4),
+    listening: new THREE.Color(0xffa8e0),
+    thinking: new THREE.Color(0xff4f8a),
+    speaking: new THREE.Color(0xffeaf5),
+  },
 };
 
 // Shared by both the halo and core vertex shaders -- position computation
@@ -236,10 +269,13 @@ export function createParticleField({ count = PARTICLE_COUNT } = {}) {
   const haloUniforms = buildSharedUniforms();
   const coreUniforms = {
     ...buildSharedUniforms(),
-    uColorIdle: { value: STATE_COLORS.idle },
-    uColorListening: { value: STATE_COLORS.listening },
-    uColorThinking: { value: STATE_COLORS.thinking },
-    uColorSpeaking: { value: STATE_COLORS.speaking },
+    // Cloned (not the palette's own THREE.Color instances) -- setMode
+    // below mutates these in place via .copy(), and must never mutate
+    // MODE_PALETTES itself, which every future setMode call reads from.
+    uColorIdle: { value: MODE_PALETTES.auto.idle.clone() },
+    uColorListening: { value: MODE_PALETTES.auto.listening.clone() },
+    uColorThinking: { value: MODE_PALETTES.auto.thinking.clone() },
+    uColorSpeaking: { value: MODE_PALETTES.auto.speaking.clone() },
   };
 
   const haloMaterial = new THREE.ShaderMaterial({
@@ -289,6 +325,15 @@ export function createParticleField({ count = PARTICLE_COUNT } = {}) {
     for (const key of STATE_KEYS) targets[key] = key === state ? 1 : 0;
   }
 
+  // Phase 21 ("UI modes"): which palette the four state colors above
+  // currently lerp TOWARD -- mirrors the weights/targets pattern already
+  // used for state blending, so a mode switch glides rather than snaps.
+  let colorTargets = MODE_PALETTES.auto;
+
+  function setMode(mode) {
+    colorTargets = MODE_PALETTES[mode] ?? MODE_PALETTES.auto;
+  }
+
   function update(time, deltaSeconds) {
     const lerpSpeed = Math.min(deltaSeconds * 2.5, 1);
     // STATE_KEYS is a fixed array declared once above -- Object.keys(...)
@@ -296,6 +341,11 @@ export function createParticleField({ count = PARTICLE_COUNT } = {}) {
     for (const key of STATE_KEYS) {
       weights[key] += (targets[key] - weights[key]) * lerpSpeed;
     }
+
+    coreUniforms.uColorIdle.value.lerp(colorTargets.idle, lerpSpeed);
+    coreUniforms.uColorListening.value.lerp(colorTargets.listening, lerpSpeed);
+    coreUniforms.uColorThinking.value.lerp(colorTargets.thinking, lerpSpeed);
+    coreUniforms.uColorSpeaking.value.lerp(colorTargets.speaking, lerpSpeed);
 
     // Holding the hotkey (listening) speeds the whole group's wander/breathe
     // cycle up -- the user's actual ask.
@@ -314,5 +364,5 @@ export function createParticleField({ count = PARTICLE_COUNT } = {}) {
     }
   }
 
-  return { points: group, setState, update };
+  return { points: group, setState, setMode, update };
 }

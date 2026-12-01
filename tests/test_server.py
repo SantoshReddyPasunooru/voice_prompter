@@ -21,6 +21,7 @@ import pytest
 from voice_prompter.config import ConfigError
 from voice_prompter.runner import PendingClarification, RunResult
 from voice_prompter.server import (
+    EXECUTOR_AGENT_NAME,
     FINAL_PROMPT_CONFIRMATION,
     GREETING_TEXT,
     _context_roots_overview,
@@ -148,7 +149,7 @@ class _FakeTranscriber:
 
 
 async def test_request_message_sends_thinking_then_final_prompt(monkeypatch, _fake_tts):
-    async def fake_run_text(text, *, session_id):
+    async def fake_run_text(text, *, session_id, on_stage=None, mode=None):
         assert text == "add a docstring"
         return RunResult(final_text="the final prompt")
 
@@ -162,12 +163,115 @@ async def test_request_message_sends_thinking_then_final_prompt(monkeypatch, _fa
     ]
 
 
+async def test_pipeline_run_sends_a_stage_message_per_on_stage_call(monkeypatch, _fake_tts):
+    # Phase 20 item A: run_text's on_stage callback becomes a "stage"
+    # message sent between "thinking" and the turn's outcome -- a cheap
+    # progress signal, not token-level streaming.
+    async def fake_run_text(text, *, session_id, on_stage=None, mode=None):
+        await on_stage("context_gatherer")
+        await on_stage("reprompter")
+        return RunResult(final_text="the final prompt")
+
+    monkeypatch.setattr("voice_prompter.server.run_text", fake_run_text)
+    ws = _FakeWebSocket([{"type": "request", "text": "add a docstring", "session_id": "s1"}])
+    await _handle_connection(ws)
+
+    assert ws.sent == [
+        {"type": "thinking"},
+        {"type": "stage", "stage": "context_gatherer"},
+        {"type": "stage", "stage": "reprompter"},
+        {"type": "final_prompt", "text": "the final prompt", "audio": FAKE_AUDIO_B64},
+    ]
+
+
+async def test_final_text_from_the_executor_sends_action_complete_not_final_prompt(
+    monkeypatch, _fake_tts
+):
+    # Phase 20 item B: the executor's own plain-English report of a real
+    # action ("I've opened TextEdit for you") is not a crafted prompt --
+    # it must not get the generic "copied to clipboard" confirmation or
+    # the final_prompt message type a client would clipboard-copy.
+    async def fake_run_text(text, *, session_id, on_stage=None, mode=None):
+        return RunResult(final_text="I've opened TextEdit for you", final_text_source="executor")
+
+    monkeypatch.setattr("voice_prompter.server.run_text", fake_run_text)
+    ws = _FakeWebSocket([{"type": "request", "text": "open TextEdit", "session_id": "s1"}])
+    await _handle_connection(ws)
+
+    assert ws.sent == [
+        {"type": "thinking"},
+        {
+            "type": "action_complete",
+            "text": "I've opened TextEdit for you",
+            "audio": FAKE_AUDIO_B64,
+        },
+    ]
+
+
+async def test_small_talk_reply_also_sends_action_complete(monkeypatch, _fake_tts):
+    # Phase 22: a small-talk reply ("Yes, I can hear you!") shares the
+    # exact same handling as a real action's report -- not a crafted
+    # prompt, nothing to clipboard-copy -- so it reuses this same wire
+    # message type rather than a new one the client would treat
+    # identically anyway.
+    async def fake_run_text(text, *, session_id, on_stage=None, mode=None):
+        return RunResult(final_text="Yes, I can hear you!", final_text_source="small_talk")
+
+    monkeypatch.setattr("voice_prompter.server.run_text", fake_run_text)
+    ws = _FakeWebSocket([{"type": "request", "text": "can you hear me?", "session_id": "s1"}])
+    await _handle_connection(ws)
+
+    assert ws.sent == [
+        {"type": "thinking"},
+        {"type": "action_complete", "text": "Yes, I can hear you!", "audio": FAKE_AUDIO_B64},
+    ]
+
+
+async def test_action_complete_synthesizes_the_actual_text_not_the_generic_confirmation(
+    monkeypatch,
+):
+    seen_texts = []
+
+    async def fake_run_text(text, *, session_id, on_stage=None, mode=None):
+        return RunResult(final_text="I've opened TextEdit for you", final_text_source="executor")
+
+    async def recording_synthesize_base64(text):
+        seen_texts.append(text)
+        return FAKE_AUDIO_B64
+
+    monkeypatch.setattr("voice_prompter.server.run_text", fake_run_text)
+    monkeypatch.setattr("voice_prompter.server._synthesize_base64", recording_synthesize_base64)
+
+    ws = _FakeWebSocket([{"type": "request", "text": "open TextEdit", "session_id": "s1"}])
+    await _handle_connection(ws)
+
+    assert seen_texts == ["I've opened TextEdit for you"]
+    assert FINAL_PROMPT_CONFIRMATION not in seen_texts
+
+
+async def test_final_text_from_the_reprompter_still_sends_final_prompt(monkeypatch, _fake_tts):
+    # Regression guard: an explicit non-executor source must take the
+    # existing final_prompt path unchanged.
+    async def fake_run_text(text, *, session_id, on_stage=None, mode=None):
+        assert EXECUTOR_AGENT_NAME == "executor"
+        return RunResult(final_text="the crafted prompt", final_text_source="reprompter")
+
+    monkeypatch.setattr("voice_prompter.server.run_text", fake_run_text)
+    ws = _FakeWebSocket([{"type": "request", "text": "write a haiku", "session_id": "s1"}])
+    await _handle_connection(ws)
+
+    assert ws.sent == [
+        {"type": "thinking"},
+        {"type": "final_prompt", "text": "the crafted prompt", "audio": FAKE_AUDIO_B64},
+    ]
+
+
 async def test_request_message_sends_question_when_pending(monkeypatch, _fake_tts):
     pending = PendingClarification(
         call_id="c1", call_name="adk_request_input", question="which one?"
     )
 
-    async def fake_run_text(text, *, session_id):
+    async def fake_run_text(text, *, session_id, on_stage=None, mode=None):
         return RunResult(pending=pending)
 
     monkeypatch.setattr("voice_prompter.server.run_text", fake_run_text)
@@ -185,10 +289,10 @@ async def test_answer_message_resolves_pending_question(monkeypatch, _fake_tts):
         call_id="c1", call_name="adk_request_input", question="which one?"
     )
 
-    async def fake_run_text(text, *, session_id):
+    async def fake_run_text(text, *, session_id, on_stage=None, mode=None):
         return RunResult(pending=pending)
 
-    async def fake_resume_with_answer(answer, pending_arg, *, session_id):
+    async def fake_resume_with_answer(answer, pending_arg, *, session_id, on_stage=None):
         assert answer == "the first one"
         assert pending_arg is pending
         return RunResult(final_text="resolved prompt")
@@ -218,7 +322,7 @@ async def test_answer_with_no_pending_question_falls_back_to_request(monkeypatch
     # treated as a fresh request, not silently dropped or errored.
     calls = []
 
-    async def fake_run_text(text, *, session_id):
+    async def fake_run_text(text, *, session_id, on_stage=None, mode=None):
         calls.append(text)
         return RunResult(final_text="ok")
 
@@ -231,7 +335,7 @@ async def test_answer_with_no_pending_question_falls_back_to_request(monkeypatch
 
 
 async def test_invalid_json_sends_error_and_continues(monkeypatch, _fake_tts):
-    async def fake_run_text(text, *, session_id):
+    async def fake_run_text(text, *, session_id, on_stage=None, mode=None):
         return RunResult(final_text="ok")
 
     monkeypatch.setattr("voice_prompter.server.run_text", fake_run_text)
@@ -250,7 +354,7 @@ async def test_unknown_message_type_sends_error():
 
 
 async def test_config_error_is_reported_as_error_message(monkeypatch, _fake_tts):
-    async def fake_run_text(text, *, session_id):
+    async def fake_run_text(text, *, session_id, on_stage=None, mode=None):
         raise ConfigError("missing GOOGLE_API_KEY")
 
     monkeypatch.setattr("voice_prompter.server.run_text", fake_run_text)
@@ -264,7 +368,7 @@ async def test_config_error_is_reported_as_error_message(monkeypatch, _fake_tts)
 
 
 async def test_unexpected_exception_is_reported_as_error_message(monkeypatch, _fake_tts):
-    async def fake_run_text(text, *, session_id):
+    async def fake_run_text(text, *, session_id, on_stage=None, mode=None):
         raise RuntimeError("boom")
 
     monkeypatch.setattr("voice_prompter.server.run_text", fake_run_text)
@@ -280,7 +384,7 @@ async def test_unexpected_exception_is_reported_as_error_message(monkeypatch, _f
 async def test_missing_session_id_defaults_to_desktop(monkeypatch, _fake_tts):
     seen_session_ids = []
 
-    async def fake_run_text(text, *, session_id):
+    async def fake_run_text(text, *, session_id, on_stage=None, mode=None):
         seen_session_ids.append(session_id)
         return RunResult(final_text="ok")
 
@@ -296,7 +400,7 @@ async def test_tts_failure_degrades_to_text_only_audio_null(monkeypatch):
     # None (see its own docstring/implementation) -- this confirms that
     # None flows through to the client as a null "audio" field rather than
     # the whole response being lost.
-    async def fake_run_text(text, *, session_id):
+    async def fake_run_text(text, *, session_id, on_stage=None, mode=None):
         return RunResult(final_text="ok despite tts failure")
 
     async def failing_synthesize_base64(text):
@@ -344,7 +448,7 @@ async def test_final_prompt_synthesizes_a_short_confirmation_not_the_full_text(m
     # ever reach synthesize_speech for a final_prompt.
     seen_texts = []
 
-    async def fake_run_text(text, *, session_id):
+    async def fake_run_text(text, *, session_id, on_stage=None, mode=None):
         return RunResult(final_text="a" * 5000)
 
     async def recording_synthesize_base64(text):
@@ -365,7 +469,7 @@ async def test_audio_turn_transcribes_then_runs_the_pipeline(monkeypatch, _fake_
     fake_transcriber = _FakeTranscriber()
     fake_transcriber.queue_final("fix the login bug")
 
-    async def fake_run_text(text, *, session_id):
+    async def fake_run_text(text, *, session_id, on_stage=None, mode=None):
         assert text == "fix the login bug"
         assert session_id == "voice-session"
         return RunResult(final_text="transcribed prompt")
@@ -404,10 +508,10 @@ async def test_audio_turn_with_pending_question_is_treated_as_an_answer(monkeypa
     fake_transcriber = _FakeTranscriber()
     fake_transcriber.queue_final("the first one")
 
-    async def fake_run_text(text, *, session_id):
+    async def fake_run_text(text, *, session_id, on_stage=None, mode=None):
         return RunResult(pending=pending)
 
-    async def fake_resume_with_answer(answer, pending_arg, *, session_id):
+    async def fake_resume_with_answer(answer, pending_arg, *, session_id, on_stage=None):
         assert answer == "the first one"
         assert pending_arg is pending
         return RunResult(final_text="resolved prompt")
@@ -470,7 +574,7 @@ async def test_dead_transcriber_is_replaced_not_reused_on_the_next_audio_start(
     fresh_transcriber.queue_final("fix the login bug")
     made = [dead_transcriber, fresh_transcriber]
 
-    async def fake_run_text(text, *, session_id):
+    async def fake_run_text(text, *, session_id, on_stage=None, mode=None):
         assert text == "fix the login bug"
         return RunResult(final_text="transcribed prompt")
 
@@ -524,7 +628,7 @@ async def test_successful_turn_proactively_closes_the_session_for_the_next_turn(
 
     responses = iter(["first prompt", "second prompt"])
 
-    async def fake_run_text(text, *, session_id):
+    async def fake_run_text(text, *, session_id, on_stage=None, mode=None):
         return RunResult(final_text=next(responses))
 
     monkeypatch.setattr("voice_prompter.server.LiveTranscriber", lambda *a, **k: made.pop(0))
@@ -638,7 +742,7 @@ async def test_cancel_clears_a_pending_clarifying_question(monkeypatch, _fake_tt
     )
     seen_is_answer = []
 
-    async def fake_run_text(text, *, session_id):
+    async def fake_run_text(text, *, session_id, on_stage=None, mode=None):
         seen_is_answer.append(False)
         return RunResult(pending=pending)
 
@@ -673,7 +777,7 @@ async def test_cancel_during_open_turn_discards_the_transcript(monkeypatch, _fak
     fake_transcriber = _FakeTranscriber(final_on_end_turn="fix the login bug")
     pipeline_calls = []
 
-    async def fake_run_text(text, *, session_id):
+    async def fake_run_text(text, *, session_id, on_stage=None, mode=None):
         pipeline_calls.append(text)
         return RunResult(final_text="should never be reached")
 
@@ -780,7 +884,7 @@ async def test_fresh_request_is_prefixed_with_context_overview(monkeypatch, _fak
 
     seen_texts = []
 
-    async def fake_run_text(text, *, session_id):
+    async def fake_run_text(text, *, session_id, on_stage=None, mode=None):
         seen_texts.append(text)
         return RunResult(final_text="ok")
 
@@ -792,3 +896,155 @@ async def test_fresh_request_is_prefixed_with_context_overview(monkeypatch, _fak
     assert len(seen_texts) == 1
     assert "mind-map" in seen_texts[0]
     assert seen_texts[0].endswith("explain the project")
+
+
+async def test_fast_path_request_skips_the_context_overview(monkeypatch, _fake_tts, tmp_path):
+    # Live-verified bug: prepending the context overview unconditionally
+    # made is_fast_path_request(text) always fail (the text no longer
+    # starts with "open "/"launch "/"start ") -- so Phase 19's fast path
+    # never actually engaged through this real entry point, only when
+    # called directly. A fast-path-matching request must reach run_text
+    # with its raw text, unprefixed.
+    root = tmp_path / "desktop"
+    root.mkdir()
+    (root / "mind-map").mkdir()
+    monkeypatch.setattr("voice_prompter.server._message_with_context", _message_with_context)
+    from voice_prompter import server as server_module
+
+    monkeypatch.setattr(
+        "voice_prompter.server._settings",
+        dataclasses.replace(server_module._settings, context_roots=(str(root),)),
+    )
+
+    seen_texts = []
+
+    async def fake_run_text(text, *, session_id, on_stage=None, mode=None):
+        seen_texts.append(text)
+        return RunResult(final_text="ok")
+
+    monkeypatch.setattr("voice_prompter.server.run_text", fake_run_text)
+
+    ws = _FakeWebSocket([{"type": "request", "text": "open TextEdit for me", "session_id": "s1"}])
+    await _handle_connection(ws)
+
+    assert seen_texts == ["open TextEdit for me"]
+
+
+async def test_mode_action_skips_the_context_overview_for_any_phrasing(
+    monkeypatch, _fake_tts, tmp_path
+):
+    # Phase 21: an explicit mode="action" must skip the overview the same
+    # way the fast-path heuristic match does, even for text the heuristic
+    # itself would never match -- the whole point of an explicit override.
+    root = tmp_path / "desktop"
+    root.mkdir()
+    (root / "mind-map").mkdir()
+    monkeypatch.setattr("voice_prompter.server._message_with_context", _message_with_context)
+    from voice_prompter import server as server_module
+
+    monkeypatch.setattr(
+        "voice_prompter.server._settings",
+        dataclasses.replace(server_module._settings, context_roots=(str(root),)),
+    )
+
+    seen = []
+
+    async def fake_run_text(text, *, session_id, on_stage=None, mode=None):
+        seen.append((text, mode))
+        return RunResult(final_text="ok")
+
+    monkeypatch.setattr("voice_prompter.server.run_text", fake_run_text)
+
+    ws = _FakeWebSocket(
+        [
+            {
+                "type": "request",
+                "text": "please fix the login bug for me",
+                "session_id": "s1",
+                "mode": "action",
+            }
+        ]
+    )
+    await _handle_connection(ws)
+
+    assert seen == [("please fix the login bug for me", "action")]
+
+
+async def test_mode_prompt_still_applies_the_context_overview(monkeypatch, _fake_tts, tmp_path):
+    # Phase 21: an explicit mode="prompt" must NOT skip the overview even
+    # for an obvious action request -- full context gathering is the
+    # entire point of Prompt mode.
+    root = tmp_path / "desktop"
+    root.mkdir()
+    (root / "mind-map").mkdir()
+    monkeypatch.setattr("voice_prompter.server._message_with_context", _message_with_context)
+    from voice_prompter import server as server_module
+
+    monkeypatch.setattr(
+        "voice_prompter.server._settings",
+        dataclasses.replace(server_module._settings, context_roots=(str(root),)),
+    )
+
+    seen = []
+
+    async def fake_run_text(text, *, session_id, on_stage=None, mode=None):
+        seen.append((text, mode))
+        return RunResult(final_text="ok")
+
+    monkeypatch.setattr("voice_prompter.server.run_text", fake_run_text)
+
+    ws = _FakeWebSocket(
+        [{"type": "request", "text": "open Chrome", "session_id": "s1", "mode": "prompt"}]
+    )
+    await _handle_connection(ws)
+
+    assert len(seen) == 1
+    text, mode = seen[0]
+    assert mode == "prompt"
+    assert "mind-map" in text
+    assert text.endswith("open Chrome")
+
+
+async def test_unrecognized_mode_value_falls_back_to_auto(monkeypatch, _fake_tts):
+    seen_modes = []
+
+    async def fake_run_text(text, *, session_id, on_stage=None, mode=None):
+        seen_modes.append(mode)
+        return RunResult(final_text="ok")
+
+    monkeypatch.setattr("voice_prompter.server.run_text", fake_run_text)
+
+    ws = _FakeWebSocket(
+        [{"type": "request", "text": "hello", "session_id": "s1", "mode": "banana"}]
+    )
+    await _handle_connection(ws)
+
+    assert seen_modes == [None]
+
+
+async def test_audio_turn_uses_the_mode_sent_with_audio_start(monkeypatch, _fake_tts):
+    # Phase 21: a spoken turn's mode isn't known until audio_start --
+    # there's no later message to carry it with, so it must be
+    # remembered (_ConnectionState.mode) until the eventual transcript
+    # triggers the actual pipeline run.
+    fake_transcriber = _FakeTranscriber()
+    fake_transcriber.queue_final("open Chrome")
+
+    seen = []
+
+    async def fake_run_text(text, *, session_id, on_stage=None, mode=None):
+        seen.append((text, mode))
+        return RunResult(final_text="ok")
+
+    monkeypatch.setattr("voice_prompter.server.run_text", fake_run_text)
+    monkeypatch.setattr("voice_prompter.server.LiveTranscriber", lambda *a, **k: fake_transcriber)
+
+    ws = _FakeWebSocket(
+        [
+            {"type": "audio_start", "session_id": "voice-session", "mode": "prompt"},
+            {"type": "audio_end", "session_id": "voice-session"},
+        ]
+    )
+    await _handle_connection(ws)
+
+    assert seen == [("open Chrome", "prompt")]

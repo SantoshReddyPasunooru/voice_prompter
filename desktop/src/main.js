@@ -6,6 +6,35 @@ import { playAudioBase64, stopPlayback } from "./playback.js";
 
 const stateLabel = document.getElementById("state-label");
 const caption = document.getElementById("caption");
+const modeToggle = document.getElementById("mode-toggle");
+
+// Phase 21 ("UI modes"): the slider's current position -- "action" |
+// "prompt" | null (data-mode="" on the Auto button, the neutral/default
+// position). Persists across turns for the life of this window (not
+// across app restarts -- no localStorage here yet, matching how
+// sessionId itself already resets on every launch).
+let currentMode = null;
+
+// Left-to-right visual order, used by the Tab-to-cycle shortcut below.
+const MODE_ORDER = ["action", "", "prompt"];
+const modeButtons = modeToggle.querySelectorAll("button[data-mode]");
+
+function selectMode(mode) {
+  currentMode = mode || null;
+  for (const b of modeButtons) {
+    b.setAttribute("aria-pressed", String((b.dataset.mode || null) === currentMode));
+  }
+  // field is defined below (module-level const) -- safe to reference
+  // here since this only ever runs after a later click/keypress, well
+  // after the whole module has finished its initial evaluation.
+  field.setMode(currentMode || "auto");
+}
+
+modeToggle.addEventListener("click", (event) => {
+  const button = event.target.closest("button[data-mode]");
+  if (!button) return;
+  selectMode(button.dataset.mode);
+});
 
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(
@@ -115,6 +144,20 @@ function setCaption(text) {
 // to be demonstrable by hand-triggered events, not just idle/listening.
 const TEST_KEYS = { i: "idle", l: "listening", t: "thinking", s: "speaking" };
 
+// Phase 20 item A (roadmap_jarvis_ui.md, "Performance"): friendly captions
+// for each pipeline stage's raw agent name (server.py's "stage" message
+// deliberately sends just the name, not display copy -- this mapping is
+// the one place that owns it). Swapped in during "thinking" so the user
+// sees live progress instead of one static spinner for the whole wait --
+// no token-level streaming involved, just an earlier, more specific
+// signal than "thinking" alone.
+const STAGE_LABELS = {
+  context_gatherer: "Reading your files…",
+  clarifier: "Thinking of a question…",
+  reprompter: "Writing your prompt…",
+  executor: "Taking action…",
+};
+
 // --- Backend connection (Phase 11/13) ---------------------------------
 //
 // session_id persists for the life of this window so a clarifying-question
@@ -146,6 +189,29 @@ function clearResponseTimeout() {
   }
 }
 
+// Bug found live: Phase 20/21's "stage" progress messages never reset
+// this timer, so it was still one flat 30s deadline for the WHOLE turn,
+// not "30s since the last sign of life." Prompt mode forces every
+// request through the full (slower) pipeline, so a long/complex
+// message could genuinely take longer than 30s end to end -- the
+// client gave up ("didn't catch anything") while the backend kept
+// working, and the LATE response that eventually arrived still drove
+// setState(...), sometimes landing on "speaking" right as a fresh turn
+// was starting. Re-arming on every "stage" update (not just at
+// endTurn) means the deadline is now "30s since the last stage/final
+// signal," which should essentially never fire for a turn that's
+// genuinely still progressing.
+function armResponseTimeout() {
+  clearResponseTimeout();
+  responseTimeoutId = setTimeout(() => {
+    responseTimeoutId = null;
+    if (currentState !== "thinking") return; // a real reply already arrived
+    continuousConversation = false;
+    setState("idle");
+    setStatusLabel("didn't catch anything", "warning");
+  }, RESPONSE_TIMEOUT_MS);
+}
+
 // Escape cancels whatever's in flight, but the pipeline run behind an
 // *already-dispatched* "thinking" can't actually be aborted mid-flight
 // (no cancellation plumbing in runner.py) -- its eventual reply would
@@ -168,6 +234,17 @@ const backend = connectToBackend({
       case "thinking":
         setState("thinking");
         setCaption("");
+        break;
+      case "stage":
+        // Still "thinking" -- just swaps which stage's caption shows.
+        // Re-arms the response timeout too: this IS a sign of life from
+        // the backend, so the 30s deadline should measure "since the
+        // last stage update," not "since the turn started" -- a long
+        // multi-stage pipeline run (Prompt mode forces the full chain
+        // for every request) can otherwise exceed a flat 30s even
+        // though it's genuinely still progressing.
+        setCaption(STAGE_LABELS[message.stage] ?? "");
+        armResponseTimeout();
         break;
       case "greeting":
         clearResponseTimeout();
@@ -198,6 +275,20 @@ const backend = connectToBackend({
         setState("speaking");
         playAudioBase64(message.audio, () => setState("idle"));
         break;
+      case "action_complete":
+        // Phase 20 item B: the executor's own report of a real action it
+        // just took ("I've opened TextEdit for you") -- unlike
+        // final_prompt, there's nothing prompt-shaped here to clipboard-
+        // copy, so this doesn't call copyToClipboard. Caption stays
+        // empty too, same as final_prompt -- showing response text live
+        // is Plan C's call to make, deliberately not part of this fix.
+        clearResponseTimeout();
+        setCaption("");
+        awaitingAnswer = false;
+        continuousConversation = false;
+        setState("speaking");
+        playAudioBase64(message.audio, () => setState("idle"));
+        break;
       case "error":
         clearResponseTimeout();
         setState("idle");
@@ -214,6 +305,18 @@ const backend = connectToBackend({
 window.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
     cancelSession();
+    return;
+  }
+  // Phase 21: a single Tab press cycles straight to the next mode and
+  // applies it immediately -- no separate Enter-to-confirm step, and
+  // preventDefault stops the browser's own focus-ring behavior from
+  // ever engaging (the buttons are also tabindex="-1" -- see index.html
+  // -- so there's no native tab stop left for it to land on anyway).
+  if (event.key === "Tab") {
+    event.preventDefault();
+    const currentIndex = MODE_ORDER.indexOf(currentMode || "");
+    const nextIndex = (currentIndex + 1 + MODE_ORDER.length) % MODE_ORDER.length;
+    selectMode(MODE_ORDER[nextIndex]);
     return;
   }
   const state = TEST_KEYS[event.key.toLowerCase()];
@@ -270,7 +373,7 @@ async function beginTurn({ silenceEnabled }) {
     continuousConversation = false;
     return;
   }
-  backend.sendAudioStart(sessionId);
+  backend.sendAudioStart(sessionId, currentMode);
 }
 
 async function endTurn() {
@@ -282,14 +385,7 @@ async function endTurn() {
   }
   backend.sendAudioEnd(sessionId);
   setState("thinking");
-  clearResponseTimeout();
-  responseTimeoutId = setTimeout(() => {
-    responseTimeoutId = null;
-    if (currentState !== "thinking") return; // a real reply already arrived
-    continuousConversation = false;
-    setState("idle");
-    setStatusLabel("didn't catch anything", "warning");
-  }, RESPONSE_TIMEOUT_MS);
+  armResponseTimeout();
 }
 
 // --- Push-to-talk: hold the hotkey to speak, release to send -------------

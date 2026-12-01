@@ -62,9 +62,16 @@ export function connectToBackend({ onEvent, onConnectionChange }) {
   }
 
   return {
-    sendRequest: (text, sessionId) => send({ type: "request", text, session_id: sessionId }),
-    sendAnswer: (text, sessionId) => send({ type: "answer", text, session_id: sessionId }),
-    sendAudioStart: (sessionId) => send({ type: "audio_start", session_id: sessionId }),
+    // mode (Phase 21, "UI modes"): "action" | "prompt" | null (the
+    // slider's neutral "Auto" position) -- see server.py's own protocol
+    // docstring. Defaults to null so callers that don't pass one (test
+    // scripts talking to this service directly) keep today's behavior.
+    sendRequest: (text, sessionId, mode = null) =>
+      send({ type: "request", text, session_id: sessionId, mode }),
+    sendAnswer: (text, sessionId, mode = null) =>
+      send({ type: "answer", text, session_id: sessionId, mode }),
+    sendAudioStart: (sessionId, mode = null) =>
+      send({ type: "audio_start", session_id: sessionId, mode }),
     sendAudioChunk: (buffer, sessionId) =>
       send({ type: "audio_chunk", audio: arrayBufferToBase64(buffer), session_id: sessionId }),
     sendAudioEnd: (sessionId) => send({ type: "audio_end", session_id: sessionId }),

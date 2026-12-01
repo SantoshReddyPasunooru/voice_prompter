@@ -109,10 +109,120 @@ def _dummy_content() -> types.Content:
     return types.Content(role="user", parts=[types.Part.from_text(text="hi")])
 
 
+def _stage_text_event(author: str, text: str) -> Event:
+    return Event(
+        author=author,
+        content=types.Content(role="model", parts=[types.Part.from_text(text=text)]),
+    )
+
+
+def _tool_call_event(author: str, tool_name: str, call_id: str = "call-tool") -> Event:
+    """An ordinary (not long-running) function call -- e.g. the executor
+    actually calling open_application_tool, distinct from the
+    request_input/request_confirmation pause events above."""
+    return Event(
+        author=author,
+        content=types.Content(
+            role="model",
+            parts=[
+                types.Part(function_call=types.FunctionCall(name=tool_name, args={}, id=call_id))
+            ],
+        ),
+    )
+
+
 async def test_drive_returns_final_text_when_no_pause():
     runner = _FakeRunner([_text_event("the final answer")])
     result = await _drive(runner, "u", "s", _dummy_content())
-    assert result == RunResult(final_text="the final answer")
+    assert result == RunResult(final_text="the final answer", final_text_source="agent")
+
+
+async def test_drive_records_final_text_source():
+    runner = _FakeRunner(
+        [
+            _stage_text_event("context_gatherer", "context_gatherer's own output"),
+            _stage_text_event("reprompter", "the crafted prompt"),
+        ]
+    )
+    result = await _drive(runner, "u", "s", _dummy_content())
+    assert result.final_text == "the crafted prompt"
+    assert result.final_text_source == "reprompter"
+
+
+async def test_drive_calls_on_stage_once_per_unique_author_in_order():
+    # Phase 20 item A: a cheap stage-progress signal, fired the instant
+    # each stage's FIRST event of this turn arrives -- not just its
+    # final response -- so a caller can replace one static "thinking"
+    # indicator with live stage names.
+    runner = _FakeRunner(
+        [
+            _stage_text_event("context_gatherer", "intermediate"),
+            _stage_text_event("context_gatherer", "context_gatherer's own output"),
+            _stage_text_event("reprompter", "the crafted prompt"),
+        ]
+    )
+    seen: list[str] = []
+
+    async def on_stage(name: str) -> None:
+        seen.append(name)
+
+    await _drive(runner, "u", "s", _dummy_content(), on_stage=on_stage)
+    assert seen == ["context_gatherer", "reprompter"]
+
+
+async def test_drive_does_not_call_on_stage_for_user_authored_events():
+    runner = _FakeRunner([_stage_text_event("user", "echoed back"), _text_event("final")])
+    seen: list[str] = []
+
+    async def on_stage(name: str) -> None:
+        seen.append(name)
+
+    await _drive(runner, "u", "s", _dummy_content(), on_stage=on_stage)
+    assert seen == ["agent"]
+
+
+async def test_drive_does_not_attribute_gate2_pass_through_to_the_executor():
+    # Live-verified bug: Gate 2 (executor.py's _gate_or_reset_executor)
+    # short-circuits with NO tool call when no action is needed, passing
+    # the reprompter's final_prompt through UNCHANGED as its own event --
+    # which ADK still authors "executor". Misattributing this as a
+    # genuine action broke the ordinary, by-far-most-common turn: no
+    # clipboard copy, and the whole crafted prompt sent as if it were an
+    # action report.
+    runner = _FakeRunner(
+        [
+            _stage_text_event("reprompter", "the crafted prompt"),
+            # Gate 2's pass-through: author "executor", same text,
+            # NO function call anywhere in this turn.
+            _stage_text_event("executor", "the crafted prompt"),
+        ]
+    )
+    result = await _drive(runner, "u", "s", _dummy_content())
+    assert result.final_text == "the crafted prompt"
+    assert result.final_text_source == "reprompter"
+
+
+async def test_drive_attributes_a_genuine_executor_action_correctly():
+    # The real-action case, for contrast: executor makes an actual tool
+    # call before its final response -- final_text_source must stay
+    # "executor" here, unlike the pass-through case above.
+    runner = _FakeRunner(
+        [
+            _stage_text_event("reprompter", "open TextEdit for me"),
+            _tool_call_event("executor", "open_application_tool"),
+            _stage_text_event("executor", "I've opened TextEdit for you"),
+        ]
+    )
+    result = await _drive(runner, "u", "s", _dummy_content())
+    assert result.final_text == "I've opened TextEdit for you"
+    assert result.final_text_source == "executor"
+
+
+async def test_drive_works_without_an_on_stage_callback():
+    # on_stage defaults to None -- must not raise.
+    runner = _FakeRunner([_text_event("the final answer")])
+    result = await _drive(runner, "u", "s", _dummy_content())
+    assert result.final_text == "the final answer"
 
 
 async def test_drive_returns_pending_when_request_input_called():
@@ -124,10 +234,10 @@ async def test_drive_returns_pending_when_request_input_called():
     )
 
 
-async def test_drive_propagates_is_fast_path_onto_the_pending_object():
+async def test_drive_propagates_runner_kind_onto_the_pending_object():
     runner = _FakeRunner([_pending_input_event("pick a or b", call_id="call-42")])
-    result = await _drive(runner, "u", "s", _dummy_content(), is_fast_path=True)
-    assert result.pending.is_fast_path is True
+    result = await _drive(runner, "u", "s", _dummy_content(), runner_kind="fast_path")
+    assert result.pending.runner_kind == "fast_path"
 
 
 async def test_drive_pending_takes_priority_even_with_trailing_final_text():
@@ -195,7 +305,7 @@ async def test_drive_adds_finished_session_to_memory_when_memory_service_set():
         session_service=session_service,
     )
     result = await _drive(runner, "u", "s", _dummy_content())
-    assert result == RunResult(final_text="the final answer")
+    assert result == RunResult(final_text="the final answer", final_text_source="agent")
     assert memory_service.added_sessions == ["the-session-object"]
 
 
@@ -280,11 +390,33 @@ async def test_resume_with_answer_uses_the_fast_path_runner_when_pending_says_so
         call_id="c3",
         call_name="adk_request_confirmation",
         question="open it? (yes/no)",
-        is_fast_path=True,
+        runner_kind="fast_path",
     )
     await runner_module.resume_with_answer("yes", pending, user_id="u", session_id="s")
 
     assert len(fast_path_runner.new_messages) == 1
+    assert len(full_pipeline_runner.new_messages) == 0
+
+
+async def test_resume_with_answer_uses_the_prompt_only_runner_when_pending_says_so(monkeypatch):
+    # Phase 21: a pause that happened on the prompt-only pipeline (no
+    # executor in its agent tree) must resume against that SAME runner.
+    import voice_prompter.runner as runner_module
+
+    full_pipeline_runner = _FakeRunner([_text_event("done")])
+    prompt_only_runner = _FakeRunner([_text_event("done")])
+    monkeypatch.setattr(runner_module, "_get_runner", lambda: full_pipeline_runner)
+    monkeypatch.setattr(runner_module, "_get_prompt_only_runner", lambda: prompt_only_runner)
+
+    pending = PendingClarification(
+        call_id="c4",
+        call_name="adk_request_input",
+        question="which file?",
+        runner_kind="prompt_only",
+    )
+    await runner_module.resume_with_answer("the readme", pending, user_id="u", session_id="s")
+
+    assert len(prompt_only_runner.new_messages) == 1
     assert len(full_pipeline_runner.new_messages) == 0
 
 

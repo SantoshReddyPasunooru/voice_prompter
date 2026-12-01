@@ -112,3 +112,79 @@ canvas {
   white-space: pre-wrap;
 }
 
+/* Phase 21 ("UI modes"): the one deliberate, scoped exception to Phase
+   11's "zero on-screen multiple-choice elements... no buttons, no
+   option lists, ever" charter. Styled as plain glowing HUD text (same
+   family as #state-label/#hint) rather than a filled button/pill, sat
+   just above #hint at the bottom of the screen rather than crowding
+   #state-label at the top. Each word carries its own mode color at all
+   times (dim when inactive, full glow when selected) -- the SAME hex
+   values drive particles.js's particle colors, so the active word is a
+   legend for what the field is tinted. */
+#mode-toggle {
+  position: fixed;
+  bottom: 52px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 22px;
+}
+
+/* Deliberately NOT the same bold display-sans as #state-label/#hint --
+   a monospace "readout" face gives this row its own identity (a
+   secondary control, not another headline) and reads more like a HUD
+   data toggle than a UI button label. */
+#mode-toggle button {
+  appearance: none;
+  border: none;
+  background: transparent;
+  font-family:
+    "SF Mono",
+    ui-monospace,
+    "JetBrains Mono",
+    Menlo,
+    monospace;
+  font-size: 15px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 0;
+  cursor: pointer;
+  opacity: 0.4;
+  /* No native focus ring possible to begin with (tabindex="-1" in
+     index.html takes these out of the Tab order entirely, and Tab is
+     repurposed in main.js as a direct cycle-and-apply shortcut
+     instead) -- opacity + glow below (driven by aria-pressed) is the
+     only "selected" indicator, by design. */
+  outline: none;
+  transition:
+    opacity 0.3s ease,
+    text-shadow 0.3s ease;
+}
+
+#mode-toggle button:hover {
+  opacity: 0.7;
+}
+
+#mode-toggle button[aria-pressed="true"] {
+  opacity: 1;
+  text-shadow: 0 0 14px currentColor;
+}
+
+/* Same hue family as particles.js's MODE_PALETTES.*.idle -- keep both
+   roughly in sync if either changes. Prompt was originally violet, but
+   that read as nearly identical to "auto"'s own violet "thinking"
+   color on screen -- shifted to magenta/pink so the two are never
+   confusable. */
+#mode-toggle button[data-mode="action"] {
+  color: #ffa84f;
+}
+
+#mode-toggle button[data-mode=""] {
+  color: #8fe9ff;
+}
+
+#mode-toggle button[data-mode="prompt"] {
+  color: #ff5fc0;
+}
+

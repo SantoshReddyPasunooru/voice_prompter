@@ -45,6 +45,17 @@ def stubbed_runner(monkeypatch, tmp_path):
     # once it reaches the executor stage.
     if agent.executor is not None:
         monkeypatch.setattr(agent.executor, "model", StubLlm(model="stub"))
+
+    # Phase 22: run_text now tries small_talk.try_small_talk_reply before
+    # anything else when mode is None -- a real, un-mocked network call,
+    # and "hello"/similar test text is exactly what it would try to
+    # answer. Bypassed (always "not small talk") so every existing test
+    # here keeps exercising the full/fast-path pipeline it actually means
+    # to test, not this unrelated classifier.
+    async def fake_try_small_talk_reply(text):
+        return None
+
+    monkeypatch.setattr(runner, "try_small_talk_reply", fake_try_small_talk_reply)
     # Use a throwaway session DB so tests never write into the real
     # project's .adk/session.db.
     monkeypatch.setattr(runner, "DEFAULT_SESSION_DB_PATH", tmp_path / "test_session.db")
@@ -57,6 +68,70 @@ async def test_run_text_returns_stub_reply(stubbed_runner):
     result = await stubbed_runner.run_text("hello")
     assert result.pending is None
     assert result.final_text == "stub reply"
+
+
+async def test_run_text_returns_a_small_talk_reply_directly(stubbed_runner, monkeypatch):
+    # Phase 22: when try_small_talk_reply has something to say, run_text
+    # returns it immediately -- no context_gatherer/clarifier/reprompter
+    # pipeline involvement at all (the stubbed pipeline would otherwise
+    # always answer "stub reply", so getting the small-talk text back
+    # instead proves the pipeline never ran).
+    async def fake_reply(text):
+        assert text == "can you hear me?"
+        return "Yes, I can hear you!"
+
+    monkeypatch.setattr(stubbed_runner, "try_small_talk_reply", fake_reply)
+    result = await stubbed_runner.run_text("can you hear me?")
+    assert result.pending is None
+    assert result.final_text == "Yes, I can hear you!"
+    assert result.final_text_source == "small_talk"
+
+
+async def test_run_text_skips_small_talk_when_mode_is_action(stubbed_fast_path_runner, monkeypatch):
+    # An explicit mode overrides auto-detection entirely -- small talk
+    # detection must never second-guess a deliberate slider choice.
+    # mode="action" routes to the fast-path runner regardless of
+    # phrasing, hence that fixture (its own executor model stubbed)
+    # rather than plain stubbed_runner.
+    async def fake_reply(text):
+        return "this should never be returned"
+
+    monkeypatch.setattr(stubbed_fast_path_runner, "try_small_talk_reply", fake_reply)
+    result = await stubbed_fast_path_runner.run_text("can you hear me?", mode="action")
+    assert result.final_text == "stub reply"
+
+
+async def test_run_text_skips_small_talk_when_mode_is_prompt(
+    stubbed_prompt_only_runner, monkeypatch
+):
+    # mode="prompt" routes to the prompt-only runner's own separate
+    # context_gatherer/clarifier/reprompter instances, hence this
+    # fixture rather than plain stubbed_runner.
+    async def fake_reply(text):
+        return "this should never be returned"
+
+    monkeypatch.setattr(stubbed_prompt_only_runner, "try_small_talk_reply", fake_reply)
+    result = await stubbed_prompt_only_runner.run_text("can you hear me?", mode="prompt")
+    assert result.final_text == "stub reply"
+
+
+async def test_run_text_skips_small_talk_when_fast_path_already_matched(
+    stubbed_fast_path_runner, monkeypatch
+):
+    # A "open X" phrasing is already confidently routed by Phase 19's
+    # zero-cost heuristic -- no reason to pay for the small-talk
+    # classifier call too.
+    called = False
+
+    async def fake_reply(text):
+        nonlocal called
+        called = True
+        return "this should never be returned"
+
+    monkeypatch.setattr(stubbed_fast_path_runner, "try_small_talk_reply", fake_reply)
+    result = await stubbed_fast_path_runner.run_text("open Spotify")
+    assert result.final_text == "stub reply"
+    assert called is False
 
 
 async def test_run_text_reuses_session_history(stubbed_runner):
@@ -143,3 +218,75 @@ async def test_run_text_still_uses_the_full_pipeline_for_a_non_fast_path_request
     result = await stubbed_fast_path_runner.run_text("fix the login bug")
     assert result.pending is None
     assert result.final_text == "stub reply"
+
+
+@pytest.fixture
+def stubbed_prompt_only_runner(stubbed_fast_path_runner, monkeypatch):
+    """Phase 21: _get_prompt_only_runner() builds its own, SEPARATE
+    context_gatherer/clarifier/reprompter pipeline instance (not
+    agent.context_gatherer/etc.) -- stubbing each of its sub-agents too,
+    torn down the same way the other fixtures do. stubbed_fast_path_runner
+    (and the fixtures it depends on) yield the `voice_prompter.runner`
+    module itself -- that's what `stubbed_fast_path_runner` is here."""
+    from voice_prompter.agents.pipeline import find_sub_agent, get_sub_agent
+
+    stubbed_fast_path_runner._prompt_only_runner = None
+    prompt_only_runner = stubbed_fast_path_runner._get_prompt_only_runner()
+    pipeline = prompt_only_runner.agent
+    monkeypatch.setattr(get_sub_agent(pipeline, "context_gatherer"), "model", StubLlm(model="stub"))
+    clarifier = find_sub_agent(pipeline, "clarifier")
+    if clarifier is not None:
+        monkeypatch.setattr(clarifier, "model", StubLlm(model="stub"))
+    monkeypatch.setattr(get_sub_agent(pipeline, "reprompter"), "model", StubLlm(model="stub"))
+    yield stubbed_fast_path_runner
+    stubbed_fast_path_runner._prompt_only_runner = None
+
+
+async def test_prompt_only_runner_has_no_executor_stage(stubbed_prompt_only_runner):
+    from voice_prompter.agents.pipeline import find_sub_agent
+
+    pipeline = stubbed_prompt_only_runner._get_prompt_only_runner().agent
+    assert find_sub_agent(pipeline, "executor") is None
+
+
+async def test_run_text_mode_action_forces_the_fast_path_for_any_phrasing(
+    stubbed_prompt_only_runner,
+):
+    # Phase 21: mode="action" must force fast-path routing even for text
+    # that is_fast_path_request's own heuristic would never match on its
+    # own -- the whole point of an explicit override.
+    session_id = "action-mode-session"
+    result = await stubbed_prompt_only_runner.run_text(
+        "please go ahead and fix the login bug for me", session_id=session_id, mode="action"
+    )
+    assert result.pending is None
+    assert result.final_text == "stub reply"
+
+    runner_instance = stubbed_prompt_only_runner._get_runner()
+    session = await runner_instance.session_service.get_session(
+        app_name=stubbed_prompt_only_runner.app.name, user_id="local", session_id=session_id
+    )
+    authors = {event.author for event in session.events if event.author != "user"}
+    assert authors == {"executor"}
+
+
+async def test_run_text_mode_prompt_forces_the_full_pipeline_with_no_executor(
+    stubbed_prompt_only_runner,
+):
+    # Phase 21: mode="prompt" must force the full pipeline even for text
+    # that reads as an obvious action -- the executor stage must never
+    # run at all for this turn.
+    session_id = "prompt-mode-session"
+    result = await stubbed_prompt_only_runner.run_text(
+        "open Chrome", session_id=session_id, mode="prompt"
+    )
+    assert result.pending is None
+    assert result.final_text == "stub reply"
+
+    runner_instance = stubbed_prompt_only_runner._get_runner()
+    session = await runner_instance.session_service.get_session(
+        app_name=stubbed_prompt_only_runner.app.name, user_id="local", session_id=session_id
+    )
+    authors = {event.author for event in session.events if event.author != "user"}
+    assert "executor" not in authors
+    assert "reprompter" in authors

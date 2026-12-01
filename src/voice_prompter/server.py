@@ -10,11 +10,11 @@ Protocol: one WebSocket connection per client, newline-delimited JSON
 messages.
 
   client -> server:
-    {"type": "request",    "text": str, "session_id": str}
-    {"type": "answer",     "text": str, "session_id": str}
+    {"type": "request",    "text": str, "session_id": str, "mode": str | null}
+    {"type": "answer",     "text": str, "session_id": str, "mode": str | null}
     {"type": "greet",      "session_id": str}
     {"type": "cancel",     "session_id": str}
-    {"type": "audio_start", "session_id": str}
+    {"type": "audio_start", "session_id": str, "mode": str | null}
     {"type": "audio_chunk", "audio": str, "session_id": str}
     {"type": "audio_end",   "session_id": str}
     (audio_* messages carry a push-to-talk turn's mic audio: base64-encoded
@@ -22,12 +22,43 @@ messages.
     AUDIO_MIME_TYPE exactly -- the client is expected to resample/encode to
     that format itself, same as the CLI's own AudioRecorder does.)
 
+"mode" (Phase 21, "UI modes") is the desktop panel's explicit Action/
+Auto/Prompt slider position -- "action", "prompt", or omitted/null/
+anything else (the slider's neutral "Auto" position) for today's
+existing auto-detect behavior, unchanged. For a spoken turn, the mode
+sent with "audio_start" is what applies once the eventual transcript
+triggers a pipeline run -- there's no later message to carry it with,
+since the turn's text isn't known until the transcript arrives.
+"answer"'s own "mode" is accepted for protocol symmetry but has no
+effect: resuming a paused run always continues on whichever runner
+originally paused (see runner.py's PendingClarification.runner_kind),
+regardless of the slider's current position.
+
   server -> client:
     {"type": "thinking"}
+    {"type": "stage", "stage": str}
     {"type": "greeting", "text": str, "audio": str | null}
     {"type": "question", "text": str, "audio": str | null}
     {"type": "final_prompt", "text": str, "audio": str | null}
+    {"type": "action_complete", "text": str, "audio": str | null}
     {"type": "error", "message": str}
+
+"stage" (Phase 20 item A) fires once per pipeline stage, the instant its
+first event of this turn arrives -- "context_gatherer", "clarifier",
+"reprompter", or "executor" (the raw agent name; the client owns mapping
+that to display copy, not this protocol). Purely a progress signal
+between "thinking" and the turn's actual outcome message below -- no
+text content of its own, and no token-level streaming involved.
+
+"action_complete" (Phase 20 item B) is "final_prompt"'s sibling for when
+the finished turn's text came from the executor (a real action just
+taken, e.g. "I've opened TextEdit for you") rather than the reprompter
+(a crafted prompt meant for clipboard handoff). Speaking
+FINAL_PROMPT_CONFIRMATION and clipboard-copying the executor's own
+report used to happen for this case too -- wrong on both counts, since
+there's no prompt here to paste anywhere. "text" is the actual thing
+that happened; the client should NOT clipboard-copy it the way it does
+for "final_prompt".
 
 "greet" is the double-tap-to-open flow's opener (main.js): the client
 sends it right after showing the window, the server replies with a fixed
@@ -77,6 +108,7 @@ from pathlib import Path
 import websockets
 
 from voice_prompter.config import ConfigError, check_credentials, load_settings
+from voice_prompter.fast_path import is_fast_path_request
 from voice_prompter.runner import PendingClarification, RunResult, resume_with_answer, run_text
 from voice_prompter.speech.live_transcriber import LiveTranscriber, TranscriptionError
 from voice_prompter.tts import synthesize_speech
@@ -105,6 +137,18 @@ MAX_ENTRIES_PER_ROOT = 40
 # nothing request-specific worth saying here: the clipboard copy is the
 # actual deliverable.
 FINAL_PROMPT_CONFIRMATION = "Done. I've put your prompt together and copied it to the clipboard."
+
+# Matches the literal agent name agents/executor.py's build_executor()
+# assigns (name="executor") -- same string pipeline.py's own
+# get_sub_agent(pipeline, "executor") already relies on; no shared
+# constant exists for it elsewhere in this codebase to import instead.
+EXECUTOR_AGENT_NAME = "executor"
+
+# Matches runner.py's RunResult.final_text_source for a Phase 22 small-
+# talk reply (no agent/runner involved at all for these, so there's no
+# real "agent name" to match -- just a fixed string both modules agree
+# on).
+SMALL_TALK_SOURCE = "small_talk"
 
 # The double-tap-to-open flow's opener -- fixed and short, same reasoning
 # as FINAL_PROMPT_CONFIRMATION above.
@@ -146,6 +190,11 @@ class _ConnectionState:
         # not a new request -- swallow it once instead of running the
         # pipeline on whatever was said before the user cancelled.
         self.discard_next_transcript: bool = False
+        # Phase 21: the mode slider's position as of the most recent
+        # "audio_start" -- read by the draining task once the eventual
+        # transcript arrives, since a spoken turn's text isn't known yet
+        # at audio_start time, so there's nowhere else to carry it.
+        self.mode: str | None = None
 
 
 async def _synthesize_base64(text: str) -> str | None:
@@ -207,6 +256,14 @@ def _message_with_context(text: str, context_roots: tuple[str, ...]) -> str:
     return f"{overview}\n\n{text}"
 
 
+def _normalize_mode(raw: object) -> str | None:
+    """Phase 21: anything other than exactly "action" or "prompt" is
+    treated as the slider's neutral "Auto" position -- a missing field,
+    an unrecognized value, or an explicit null/"auto" all fail open to
+    today's existing auto-detect behavior rather than erroring."""
+    return raw if raw in ("action", "prompt") else None
+
+
 async def _run_pipeline_turn(
     websocket,
     send_lock: asyncio.Lock,
@@ -215,19 +272,51 @@ async def _run_pipeline_turn(
     state: _ConnectionState,
     *,
     is_answer: bool,
+    mode: str | None = None,
 ) -> None:
     """Runs one turn of the pipeline (fresh request or answer to a pending
     clarifying question) and reports the outcome -- shared by the typed
     request/answer path and the spoken-turn path below, since once there's
-    text in hand, both follow the exact same logic."""
+    text in hand, both follow the exact same logic.
+
+    Phase 20 item A: sends a "stage" message as each pipeline stage's
+    first event arrives (runner.py's on_stage callback), so the client
+    can show live stage names instead of one static "thinking" the whole
+    time -- no token-level streaming involved, just earlier, more
+    specific progress signal.
+
+    Phase 21: `mode` ("action" | "prompt" | None, already normalized by
+    _normalize_mode) is only consulted for a fresh request, never a
+    resume -- a paused run already knows which runner it paused on
+    (state.pending.runner_kind) regardless of where the slider is now.
+    """
     await _send_json(websocket, send_lock, {"type": "thinking"})
+
+    async def on_stage(stage: str) -> None:
+        await _send_json(websocket, send_lock, {"type": "stage", "stage": stage})
 
     try:
         if is_answer and state.pending is not None:
-            result: RunResult = await resume_with_answer(text, state.pending, session_id=session_id)
+            result: RunResult = await resume_with_answer(
+                text, state.pending, session_id=session_id, on_stage=on_stage
+            )
         else:
-            message = _message_with_context(text, _settings.context_roots)
-            result = await run_text(message, session_id=session_id)
+            # Live-verified bug: prepending the context overview
+            # unconditionally made EVERY request fail
+            # is_fast_path_request's check (it no longer starts with
+            # "open "/"launch "/"start ", and/or exceeds its word-count
+            # cap) -- so Phase 19's fast path never actually engaged
+            # through this real entry point, only when called directly.
+            # A fast-path/Action-mode request skips the overview
+            # entirely: it needs no project context by definition
+            # (that's the whole premise of routing it around
+            # context_gatherer in the first place). Prompt mode always
+            # gets the overview -- full context gathering is the point.
+            skip_overview = mode == "action" or (mode is None and is_fast_path_request(text))
+            message = (
+                text if skip_overview else _message_with_context(text, _settings.context_roots)
+            )
+            result = await run_text(message, session_id=session_id, on_stage=on_stage, mode=mode)
     except ConfigError as exc:
         state.pending = None
         await _send_json(websocket, send_lock, {"type": "error", "message": str(exc)})
@@ -242,6 +331,23 @@ async def _run_pipeline_turn(
         state.pending = result.pending
         audio = await _synthesize_base64(result.pending.question)
         payload = {"type": "question", "text": result.pending.question, "audio": audio}
+        await _send_json(websocket, send_lock, payload)
+    elif result.final_text_source in (EXECUTOR_AGENT_NAME, SMALL_TALK_SOURCE):
+        # Phase 20 item B: this text is the executor's own plain-English
+        # report of a real action it just took ("I've opened TextEdit for
+        # you") -- not a crafted prompt. Speaking the generic "copied to
+        # your clipboard" line here was flat-out wrong (and there's
+        # nothing prompt-shaped to clipboard-copy), so this gets its own
+        # message type: speak what actually happened, copy nothing.
+        #
+        # Phase 22 small talk shares this exact same handling -- "yes, I
+        # can hear you!" is just as much "not a crafted prompt, nothing
+        # to clipboard-copy" as a real action's report is, so it reuses
+        # the same wire message type rather than inventing a new one the
+        # client would handle identically anyway.
+        state.pending = None
+        audio = await _synthesize_base64(result.final_text or "")
+        payload = {"type": "action_complete", "text": result.final_text, "audio": audio}
         await _send_json(websocket, send_lock, payload)
     else:
         state.pending = None
@@ -280,7 +386,13 @@ async def _drain_transcription_events(
                     continue
                 await transcriber.close()
                 await _run_pipeline_turn(
-                    websocket, send_lock, event.text, state.voice_session_id, state, is_answer=True
+                    websocket,
+                    send_lock,
+                    event.text,
+                    state.voice_session_id,
+                    state,
+                    is_answer=True,
+                    mode=state.mode,
                 )
                 return
     except TranscriptionError as exc:
@@ -333,6 +445,7 @@ async def _handle_connection(websocket) -> None:
                     session_id,
                     state,
                     is_answer=(message_type == "answer"),
+                    mode=_normalize_mode(message.get("mode")),
                 )
                 continue
 
@@ -355,6 +468,7 @@ async def _handle_connection(websocket) -> None:
 
             if message_type == "audio_start":
                 state.voice_session_id = session_id
+                state.mode = _normalize_mode(message.get("mode"))
                 # Not just "is None" -- _drain_transcription_events now
                 # closes the previous turn's session proactively once its
                 # final transcript is captured (see its docstring), so a
