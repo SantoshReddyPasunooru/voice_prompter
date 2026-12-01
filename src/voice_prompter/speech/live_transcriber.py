@@ -5,6 +5,18 @@ controls turn boundaries explicitly via start_turn()/end_turn(), not voice
 activity detection. Built and verified by streaming a recorded WAV file in
 ~100ms chunks (speech/wav_utils.py, scripts/check_transcription.py), so it
 doesn't depend on Phase 4's microphone capture.
+
+is_open exists for server.py's reuse-across-turns pattern: a dropped
+Live session was traced to Gemini's own idle-connection timeout --
+server.py used to keep one session open for an entire WebSocket
+connection, sitting idle for however long the pipeline took to answer
+(now longer, with the executor stage's extra model/browser-action
+calls), which reliably outlasted whatever idle window Google allows and
+closed the session server-side (WS code 1008) right as the user tried
+to speak again. The real fix lives in server.py (close proactively once
+a turn's final transcript is captured, open fresh on the next
+audio_start) -- is_open is just the public way for it to tell a stale
+instance apart from a reusable one.
 """
 
 from __future__ import annotations
@@ -118,6 +130,15 @@ class LiveTranscriber:
         self._session_started_at: float | None = None
         self._warned = False
         self.final_text = ""
+
+    @property
+    def is_open(self) -> bool:
+        """Whether this instance still has a live session -- False once
+        close() has run (deliberately, or after a dropped-session error).
+        Callers reusing one LiveTranscriber across multiple turns (see
+        server.py) check this before reusing it, rather than reaching
+        into a private attribute themselves."""
+        return self._session is not None
 
     @staticmethod
     def _clamp_vocabulary(terms: list[str]) -> list[str]:

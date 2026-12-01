@@ -256,19 +256,33 @@ async def _drain_transcription_events(
     transcriber: LiveTranscriber,
     state: _ConnectionState,
 ) -> None:
-    """Runs for the life of the connection's transcriber, turning each final
-    transcript into a pipeline turn -- mirrors cli.py's own voice-mode loop
-    (`async for event in transcriber.events()`), just driven by WebSocket
-    audio_* messages instead of a local microphone callback."""
+    """Turns the turn's final transcript into a pipeline turn -- mirrors
+    cli.py's own voice-mode loop (`async for event in
+    transcriber.events()`), just driven by WebSocket audio_* messages
+    instead of a local microphone callback.
+
+    Closes the Live session itself right after capturing the final
+    transcript, rather than running for the connection's whole life as
+    it used to: a dropped-session report was traced to Gemini's own
+    idle-connection timeout -- the session used to sit open and idle for
+    however long the pipeline then took to answer (now longer, with the
+    executor stage's extra model/browser-action calls), reliably
+    outlasting whatever idle window Google allows and getting closed
+    server-side right as the user tried to speak again. There's nothing
+    left to transcribe once the final text is in hand, so there's no
+    reason to keep the session alive through that wait -- audio_start
+    opens a fresh one for the next turn instead (see its is_open check)."""
     try:
         async for event in transcriber.events():
             if event.is_final and event.text:
                 if state.discard_next_transcript:
                     state.discard_next_transcript = False
                     continue
+                await transcriber.close()
                 await _run_pipeline_turn(
                     websocket, send_lock, event.text, state.voice_session_id, state, is_answer=True
                 )
+                return
     except TranscriptionError as exc:
         await _send_json(websocket, send_lock, {"type": "error", "message": str(exc)})
     except Exception:  # noqa: BLE001
@@ -341,7 +355,15 @@ async def _handle_connection(websocket) -> None:
 
             if message_type == "audio_start":
                 state.voice_session_id = session_id
-                if transcriber is None:
+                # Not just "is None" -- _drain_transcription_events now
+                # closes the previous turn's session proactively once its
+                # final transcript is captured (see its docstring), so a
+                # normal, successful prior turn leaves `transcriber` set
+                # but no longer open. Reusing it as-is would hit the same
+                # dead-session error _drop_dead_transcriber exists for,
+                # for no reason -- this opens the fresh one immediately
+                # instead, with no error shown at all.
+                if transcriber is None or not transcriber.is_open:
                     try:
                         transcriber = LiveTranscriber()
                         await transcriber.open()

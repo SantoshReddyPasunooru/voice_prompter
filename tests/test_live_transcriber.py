@@ -25,6 +25,19 @@ def test_accepts_explicit_api_key():
     assert transcriber is not None
 
 
+def test_is_open_false_before_opening():
+    transcriber = LiveTranscriber(api_key="test-key")
+    assert transcriber.is_open is False
+
+
+async def test_is_open_false_after_closing_before_ever_opening():
+    # close() is safe to call on a never-opened instance (server.py's
+    # teardown path can hit this) -- is_open must stay False, not error.
+    transcriber = LiveTranscriber(api_key="test-key")
+    await transcriber.close()
+    assert transcriber.is_open is False
+
+
 def test_implements_transcriber_protocol(monkeypatch):
     monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
     transcriber = LiveTranscriber()

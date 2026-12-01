@@ -139,6 +139,10 @@ class _FakeTranscriber:
     async def close(self) -> None:
         self.closed = True
 
+    @property
+    def is_open(self) -> bool:
+        return self.opened and not self.closed
+
     def queue_final(self, text: str) -> None:
         self._queue.put_nowait(TranscriptionEvent(text=text, is_final=True))
 
@@ -497,6 +501,53 @@ async def test_dead_transcriber_is_replaced_not_reused_on_the_next_audio_start(
         "text": "transcribed prompt",
         "audio": FAKE_AUDIO_B64,
     }
+
+
+async def test_successful_turn_proactively_closes_the_session_for_the_next_turn(
+    monkeypatch, _fake_tts
+):
+    # Regression test: the Live session used to stay open for the whole
+    # connection, sitting idle for however long the pipeline took to
+    # answer -- long enough, with the executor stage's extra model/
+    # browser-action calls, to reliably outlast Gemini's own idle-
+    # connection timeout and get closed server-side right as the user
+    # tried to speak again (surfacing as an opaque 1008 error). Closing
+    # proactively right after the final transcript, and opening fresh on
+    # the next audio_start, means there's no idle window left to time out
+    # in -- and unlike the dead-transcriber case above, no error should
+    # ever surface here; this is a clean, expected close, not a drop.
+    first_transcriber = _FakeTranscriber()
+    first_transcriber.queue_final("fix the login bug")
+    second_transcriber = _FakeTranscriber()
+    second_transcriber.queue_final("add a docstring")
+    made = [first_transcriber, second_transcriber]
+
+    responses = iter(["first prompt", "second prompt"])
+
+    async def fake_run_text(text, *, session_id):
+        return RunResult(final_text=next(responses))
+
+    monkeypatch.setattr("voice_prompter.server.LiveTranscriber", lambda *a, **k: made.pop(0))
+    monkeypatch.setattr("voice_prompter.server.run_text", fake_run_text)
+
+    chunk_b64 = base64.b64encode(b"pcm-bytes").decode()
+    ws = _FakeWebSocket(
+        [
+            {"type": "audio_start", "session_id": "s1"},
+            {"type": "audio_chunk", "audio": chunk_b64, "session_id": "s1"},
+            {"type": "audio_end", "session_id": "s1"},
+            {"type": "audio_start", "session_id": "s1"},
+            {"type": "audio_chunk", "audio": chunk_b64, "session_id": "s1"},
+            {"type": "audio_end", "session_id": "s1"},
+        ]
+    )
+    await _handle_connection(ws)
+
+    assert first_transcriber.opened
+    assert first_transcriber.closed  # closed right after its final transcript, not at teardown
+    assert second_transcriber.opened  # a genuinely new session, not the first one reused
+    assert second_transcriber.end_turn_calls == 1
+    assert not any(event.get("type") == "error" for event in ws.sent)
 
 
 async def test_audio_chunk_before_audio_start_is_ignored() -> None:
